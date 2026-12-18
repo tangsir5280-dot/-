@@ -164,12 +164,16 @@ class LocalHTTP(unittest.TestCase):
         self.assertEqual((code, json.loads(raw)), (400, {"err": "请求格式错误"}))
 
     def test_deep_json_returns_fixed_error(self):
-        # C 解码器的递归上限可能高于 Python 的 sys.getrecursionlimit()。
+        # 3.15 可解析深层数组，随后由 index 拒绝多余参数；旧版在解码时拒绝。
         depth = 50_000
-        for body in (b'{"a":' + b"[" * depth + b"]" * depth + b"}", b"{", b"\xff"):
+        deep = b'{"a":' + b"[" * depth + b"]" * depth + b"}"
+        for body in (deep, b"{", b"\xff"):
             with self.subTest(size=len(body)):
                 code, raw = self.request("/api/audit/index", body, **{"Content-Type": "application/json"})
-                self.assertEqual((code, json.loads(raw)), (400, {"err": "请求格式错误"}))
+                self.assertEqual(code, 400)
+                self.assertNotRegex(raw.decode(), r"(?i)traceback|error|exception")
+                allowed = ("请求格式错误", "请核对参数") if body == deep else ("请求格式错误",)
+                self.assertIn(json.loads(raw), [{"err": message} for message in allowed])
 
     @patch("bidcheck.limits.MAX_UPLOAD", 3)
     def test_configurable_upload_limit(self):

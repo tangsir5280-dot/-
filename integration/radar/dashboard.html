@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>标讯雷达</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2129;--sub:#6b7280;--line:#e5e7eb;--acc:#2563eb;--hi:#16a34a;--mid:#d97706;--lo:#9ca3af;--bad:#dc2626}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--card:#1a1d24;--ink:#e6e8eb;--sub:#9aa1ac;--line:#2a2f38;--acc:#60a5fa;--hi:#4ade80;--mid:#fbbf24;--lo:#6b7280;--bad:#f87171}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.55 -apple-system,"PingFang SC","Helvetica Neue",sans-serif;background:var(--bg);color:var(--ink)}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:12px 20px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+h1{font-size:17px;margin:0}.runinfo{color:var(--sub);font-size:12px;flex:1;min-width:200px}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:4px 10px;cursor:pointer}
+button:hover{border-color:var(--acc)}button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 20px}
+.tabs button.on{background:var(--ink);color:var(--card);border-color:var(--ink)}
+input,select{font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+main{padding:0 20px 40px}
+.row{display:grid;grid-template-columns:52px 1fr 300px 210px;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:8px;align-items:start}
+.row.dim{opacity:.55}
+.sc{font-size:20px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums}
+.sc small{display:block;font-size:11px;font-weight:400;color:var(--sub)}
+.t a{color:var(--ink);text-decoration:none;font-weight:600}.t a:hover{color:var(--acc)}
+.meta{color:var(--sub);font-size:12px;margin-top:3px}.meta b{font-weight:500;color:var(--ink)}
+.new{display:inline-block;background:var(--bad);color:#fff;font-size:11px;border-radius:4px;padding:0 5px;margin-right:4px;vertical-align:1px}
+.ai{font-size:13px}.ai .risk{color:var(--mid);font-size:12px;margin-top:2px}
+.ops{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end}
+.ops button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.bid{font-size:12px;color:var(--sub);width:100%;text-align:right}
+.note{width:100%;font-size:12px;margin-top:6px}
+.empty{color:var(--sub);text-align:center;padding:60px}
+@media (max-width:900px){.row{grid-template-columns:44px 1fr}.ai,.ops{grid-column:2}.ops{justify-content:flex-start}}
+</style>
+</head>
+<body>
+<header>
+  <h1>标讯雷达</h1>
+  <div class="runinfo" id="runinfo">加载中…</div>
+  <button onclick="openDir('商务标资料库')">商务标资料库</button>
+  <button class="pri" onclick="runNow(this)">立即搜一次</button>
+</header>
+<div class="bar">
+  <span class="tabs" id="tabs"></span>
+  <label>最低分 <input type="number" id="min" value="50" min="0" max="100" style="width:60px"></label>
+  <select id="cat"><option value="">全部类别</option></select>
+  <select id="src"><option value="">全部来源</option></select>
+  <input id="kw" placeholder="搜标题/地区/采购人" style="width:180px">
+</div>
+<main id="list"></main>
+<script>
+let DATA=[], TAB='新';
+const $=s=>document.querySelector(s);
+const color=s=>s==null?'var(--lo)':s>=80?'var(--hi)':s>=60?'var(--mid)':'var(--lo)';
+const esc=s=>(s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});return r.json()}
+async function load(){
+  const d=await api('/api/list'); DATA=d.rows;
+  const r=d.runs; if(r.length){const ok=r.filter(x=>!x.error).length;
+    $('#runinfo').textContent=`上次搜索 ${r[0].ts}（每 2 小时自动） · 新增 ${r.reduce((a,x)=>a+x.new,0)} 条 · `+r.map(x=>({ggzy:'公共资源',cmcc:'移动',telecom:'电信',ccgp:'政采网'}[x.source]||x.source)+(x.error?'⚠':'✓')).join(' ')}
+  fillSel('#cat',[...new Set(DATA.map(x=>x.category).filter(Boolean))]);
+  fillSel('#src',[...new Set(DATA.map(x=>x.source))]);
+  render();
+}
+function fillSel(id,vals){const s=$(id),cur=s.value;s.length=1;vals.forEach(v=>s.add(new Option(v,v)));s.value=cur}
+const rowId=el=>el.closest('.row').dataset.id;
+function render(){
+  const cnt={};DATA.forEach(x=>cnt[x.status]=(cnt[x.status]||0)+1);
+  $('#tabs').innerHTML=['新','要投','待定','不投','全部'].map(t=>`<button class="${t==TAB?'on':''}" onclick="TAB='${t}';render()">${t} ${t=='全部'?DATA.length:(cnt[t]||0)}</button>`).join(' ');
+  const min=+$('#min').value||0,cat=$('#cat').value,src=$('#src').value,kw=$('#kw').value.trim();
+  const lastSeen=DATA.reduce((a,x)=>x.first_seen>a?x.first_seen:a,'');
+  let rows=DATA.filter(x=>(TAB=='全部'||x.status==TAB)&&(x.score==null||x.score>=min||TAB!='新')&&(!cat||x.category==cat)&&(!src||x.source==src)&&(!kw||(x.title+x.region+x.buyer).includes(kw)));
+  rows.sort((a,b)=>(b.first_seen>a.first_seen)-(b.first_seen<a.first_seen)||(b.score??-1)-(a.score??-1));
+  $('#list').innerHTML=rows.length?rows.map(x=>`
+  <div data-id="${esc(x.id)}" class="row ${x.status=='不投'?'dim':''}">
+    <div class="sc" style="color:${color(x.score)}">${x.score??'…'}<small>${esc(x.category||'')}</small></div>
+    <div class="t">${x.first_seen==lastSeen?'<span class="new">新</span>':''}<a href="${esc(x.url)}" target="_blank">${esc(x.title)}</a>
+      <div class="meta"><b>${esc(x.region)}</b> · ${esc(x.source)} · ${esc(x.notice_type)} · 发布 ${esc((x.publish_time||'').slice(0,10))}${x.deadline?` · 截止 <b>${esc(x.deadline.slice(0,16))}</b>`:''}${x.buyer?' · '+esc(x.buyer):''}</div>
+      <input class="note" placeholder="备注…" value="${esc(x.note)}" onchange="api('/api/note',{id:rowId(this),note:this.value})">
+    </div>
+    <div class="ai">${esc(x.reason||'等待 AI 打分')}<div class="risk">${x.risk?'⚠ '+esc(x.risk):''}</div></div>
+    <div class="ops">
+      ${['要投','待定','不投'].map(s=>`<button class="${x.status==s?'on':''}" onclick="setSt(rowId(this),'${s}')">${s}</button>`).join('')}
+      <button onclick="location.assign('/api/audit/page?id='+encodeURIComponent(rowId(this)))">投标文件体检</button>
+      <button onclick="bid(rowId(this),this)">${x.bid_state=='已生成'?'重新生成':'生成技术标'}</button>
+      ${x.bid_state?`<button onclick="openBid(rowId(this))">打开目录</button><div class="bid">${esc(x.bid_state)}</div>`:''}
+    </div>
+  </div>`).join(''):'<div class="empty">这里没有标讯。可以调低最低分，或者点「立即搜一次」。</div>';
+}
+async function setSt(id,s){await api('/api/status',{id,status:s});DATA.find(x=>x.id==id).status=s;render()}
+async function bid(id,b){
+  const customer_id=prompt('实际投标企业全称或 ID')?.trim();
+  if(!customer_id)return;
+  const project_number=prompt('采购项目编号，留空则按标题识别或用采购人和标题')?.trim();
+  if(project_number===undefined)return;
+  const label=b.textContent;
+  b.disabled=true;
+  b.textContent='提交中…';
+  try{
+    const r=await api('/api/bid',{id,customer_id,project_number});
+    if(r.ok){
+      b.textContent='已提交';
+      setTimeout(load,1500);
+      return;
+    }
+    alert(r.err||'写标提交失败');
+  }catch{
+    alert('未收到写标结果，请刷新看板核对排队状态');
+  }
+  b.disabled=false;
+  b.textContent=label;
+}
+async function openBid(id){const r=await api('/api/open',{id});if(r.err)alert(r.err)}
+async function openDir(dir){await api('/api/open',{dir})}
+async function runNow(b){b.disabled=true;b.textContent='搜索中（约5分钟）';await api('/api/run',{});setTimeout(()=>{b.disabled=false;b.textContent='立即搜一次';load()},300000)}
+['#min','#cat','#src','#kw'].forEach(s=>$(s).addEventListener('input',render));
+load();setInterval(load,60000);
+</script>
+</body>
+</html>

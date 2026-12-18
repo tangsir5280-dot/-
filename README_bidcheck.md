@@ -1,13 +1,13 @@
 # 标讯雷达 · 投标文件体检
 
-**仅限单人本机使用，不做多用户隔离。** 审核人名称仅用于流程校验和留痕。工作台复用现有 `data/radar.db` 和 `tenders`。运行时仅用 Python 3.11 标准库、openpyxl 和 python-docx。本地规则辅助审核，不联网、不执行文件中的指令或宏，不调用模型或支付服务。**不承诺中标，不判定投标有效性。**
+**仅限单人本机使用，不做多用户隔离。** 审核人名称仅用于流程校验和留痕。工作台复用现有 `data/radar.db` 和 `tenders`。体检模块使用 Python 标准库、openpyxl 和 python-docx。本地规则辅助审核，不联网、不执行文件中的指令或宏，不调用模型或支付服务。**不承诺中标，不判定投标有效性。**
 
 ## 安装与验证
 
-在仓库根目录进入雷达的 Python 3.11 环境。首次独立验证可以用以下命令。
+在仓库根目录进入雷达的 Python 3.15 环境。首次独立验证可以用以下命令，也可使用 Python 3.11。
 
 ```bash
-python3.11 -m venv .venv
+python3.15 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r bidcheck/requirements.txt
 python -m unittest discover -s tests -v
@@ -18,7 +18,7 @@ python -m unittest discover -s tests -v
 ## 接入现有雷达
 
 1. 暂停服务，备份数据库。将 `bidcheck/`、`toolkit/scripts/`、`docs/bid-check-plan.md` 按仓库相对路径放在原 `server.py` 同级。工具包从方案加载 001–100 规则、A–L 分组、风险级别和套餐文字。保留本分支对两个脚本的包导入和内存构建支持。
-2. 按 [接入补丁](integration/server_patch.md) 在启动、GET、POST 和写标排队前接入，在看板添加入口。初始化会创建体检表及索引，并为旧库补两遍确认时间字段。旧版待复核订单退回人工审核，须重新确认并生成正式版。已交付的历史报告保留，缺少两遍确认记录的历史订单无法重新生成正式版。原 `server.py`、`dashboard.html` 和标讯采集程序不在本仓库。
+2. 备份原看板文件，将 [server.py](integration/radar/server.py) 和 [dashboard.html](integration/radar/dashboard.html) 覆盖到雷达根目录，保留原有的 `.venv/`、`logs/`、`data/`、`gen_bid.py` 和 `radar.py`。若本机看板另有定制，可参照[接入补丁](integration/server_patch.md)手动接入。初始化会创建体检表及索引，并为旧库补两遍确认时间字段。旧版待复核订单退回人工审核，须重新确认并生成正式版。已交付的历史报告保留，缺少两遍确认记录的历史订单无法重新生成正式版。
 3. 上线前核对历史服务。旧的 `bid_state` 不含实际投标人，无法自动还原独家关系。可在本机 Python 中对每个仍有效的写标项目调用下例，替换示例值。这只登记锁，不启动写标。
 
 ```python
