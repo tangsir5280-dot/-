@@ -5,8 +5,9 @@ import unicodedata
 from datetime import datetime, timedelta
 from uuid import uuid4
 
+from .announcement import fold_separators, parse_announcement, parse_number
 from .pricing import money, number
-from .storage import now
+from .storage import local_announcement, now
 
 # 套餐 -> 页数、复查次数、初审工作日
 PLANS = {199: (80, 0, 1), 499: (200, 1, 1), 999: (400, 2, 2)}
@@ -21,14 +22,6 @@ class Conflict(ValueError):
     def __init__(self, message, *, lock_id=None):
         super().__init__(message)
         self.details = {"reason": message, "lock_id": lock_id}
-
-
-def fold_separators(value):
-    # 统一 Unicode 破折号以及常见点号、斜杠和连接符，保留其他符号的语义。
-    return "".join(
-        "-" if unicodedata.category(c) in ("Pd", "Pc") or c in r".·•。/\⁄∕−" else c
-        for c in value
-    )
 
 
 def normalize(value):
@@ -65,26 +58,6 @@ def canonical_key(key):
         return None
 
 
-def parse_number(text):
-    original = unicodedata.normalize("NFKC", text)
-    text = fold_separators(original)
-    m = re.search(
-        r"(?:(?:项目|采购|招标|公告)(?:编号|号)|编号)\s*[:：]?\s*"
-        r"([A-Za-z0-9\[\]【】()〔〕-]*\d[A-Za-z0-9-]*)",
-        text,
-    )
-    if not m:
-        # 缺少编号标签时，字母和数字间必须有分隔符，避免误识别 ISO9001 等名称。
-        m = re.search(
-            r"(?<![A-Za-z0-9])([A-Za-z]{2,12}-[0-9]{3,}(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9])", text
-        )
-    if not m:
-        return ""
-    # 分隔符折叠仅用于定位，预填和报告仍保留原编号的分隔符。
-    start = m.start(1)
-    return original[start : start + len(m[1].rstrip("-"))]
-
-
 def due(start, days):
     while days:
         start += timedelta(days=1)
@@ -94,19 +67,31 @@ def due(start, days):
 
 
 class Orders:
-    def prefill(self, project_id, announcement=""):
+    def prefill(self, project_id, announcement=None):
         t = self.one("SELECT * FROM tenders WHERE id=?", project_id)
-        title = t["title"] or ""
-        return dict(
+        if announcement is None:
+            announcement = local_announcement(self.root, t["id"])
+        parsed = parse_announcement(announcement)
+        stored = self.db.execute(
+            "SELECT project_number FROM ggzy_project_number WHERE tender_id=?", (t["id"],)
+        ).fetchone()
+        project = dict(
             project_id=t["id"],
-            title=title,
+            title=t["title"] or "",
             purchaser=t["buyer"] or "",
             region=t["region"] or "",
             bid_deadline=t["deadline"] or "",
             url=t["url"] or "",
-            category=t["category"],
-            project_number=parse_number(announcement) or parse_number(title),
+            category=t["category"] or "",
+            project_number=stored[0] if stored else parse_number(t["title"] or ""),
         )
+        for field, value in parsed.items():
+            project[field] = value or project.get(field, "")
+        project["sources"] = {
+            k: "公告原文" if parsed.get(k) else "标讯库" if v else "空"
+            for k, v in project.items()
+        }
+        return project
 
     def draft(
         self,
@@ -121,11 +106,26 @@ class Orders:
         bid_deadline=None,
         region=None,
         url=None,
-        announcement="",
+        announcement=None,
+        agency=None,
+        budget=None,
+        price_ceiling=None,
+        category=None,
         delete_after=None,
     ):
         project = self.prefill(project_id, announcement)
+        project.pop("sources")
+        project.pop("ceiling_reference")
+        extra = {}
+        for field, value in dict(agency=agency, budget=budget, price_ceiling=price_ceiling).items():
+            original = project.pop(field)
+            value = original if value is None else value.strip()
+            if value:
+                if field != "agency" and number(value) < 0:
+                    raise ValueError("金额不能为负数")
+                extra[field] = value
         for field, value in dict(
+            category=category,
             project_number=project_number,
             purchaser=purchaser,
             title=title,
@@ -161,6 +161,8 @@ class Orders:
             ),
         )
         self.order = self.get_order()
+        if extra:
+            self.store_analysis("announcement", extra)
         self.log("预约草稿", None, self.order)
         return self.order
 

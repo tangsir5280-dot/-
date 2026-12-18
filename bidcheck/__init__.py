@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import limits
+from .ggzy import ensure_numbers
 from .checks import RULES, Checks
 from .exports import Exports
 from .orders import FLOW, PLANS, Conflict, Orders, project_key
@@ -40,6 +41,7 @@ def init(db):
     with closing(sqlite3.connect(db, timeout=30)) as con:
         con.executescript(Path(__file__).with_name("schema.sql").read_text("utf8"))
         con.execute("BEGIN IMMEDIATE")
+        ensure_numbers(con)
         if "first_review_at" not in {r[1] for r in con.execute("PRAGMA table_info(audit_order)")}:
             con.execute("ALTER TABLE audit_order ADD COLUMN first_review_at TEXT")
             con.execute("ALTER TABLE audit_order ADD COLUMN second_review_at TEXT")

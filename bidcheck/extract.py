@@ -131,6 +131,7 @@ def compare(item, *, response_mm=None, commitment_covers=False, legible=True):
 def snapshot(order, analysis, findings):
     extracted = analysis.get("requirements", {})
     price = analysis.get("price", {})
+    notice = analysis.get("announcement", {})
     items = extracted.get("items", [])
     pending = sum(not f["human_confirmed"] for f in findings)
     pending += sum(r["human_review_status"] == "PENDING" for r in items)
@@ -144,8 +145,9 @@ def snapshot(order, analysis, findings):
             procurement_method=None,
             category=order["category"],
             deadline=order["bid_deadline"],
-            budget=None,
-            price_ceiling=price.get("ceiling"),
+            agency=notice.get("agency"),
+            budget=notice.get("budget"),
+            price_ceiling=price.get("ceiling", notice.get("price_ceiling")),
             currency="CNY",
         ),
         scope=dict(
