@@ -139,3 +139,28 @@ class Files:
         self.db.execute("UPDATE audit_file SET deleted_at=? WHERE order_id=?", (at, self.oid))
         self.update(status="按约删除资料")
         return self.order
+
+
+def local_announcement(root, project_id):
+    """只读雷达根目录下与标讯 ID 完全匹配的普通文件。"""
+    folders = (root.parent if root.name == "data" else root) / "标书"
+    try:
+        reject_link(folders)
+        candidates = sorted(folders.iterdir())
+    except (OSError, ValueError):
+        return ""
+    for folder in candidates:
+        try:
+            reject_link(folder)
+            marker, notice = folder / ".id", folder / "公告.txt"
+            reject_link(marker)
+            if not marker.is_file() or marker.stat().st_size > 4096:
+                continue
+            if marker.read_text("utf-8-sig").strip() != str(project_id):
+                continue
+            reject_link(notice)
+            if notice.is_file() and notice.stat().st_size <= 2 * 1024**2:
+                return notice.read_text("utf-8-sig")
+        except (OSError, ValueError):
+            continue
+    return ""

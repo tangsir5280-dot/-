@@ -11,7 +11,8 @@ DB = os.path.join(BASE, "data", "radar.db")
 LOG = os.path.join(BASE, "logs", "radar.log")
 BJ = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-CFG = json.load(open(os.path.join(BASE, "config.json"), encoding="utf-8"))
+sys.path.insert(0, BASE)  # 看板用 -I 启动，显式加入部署目录。
+CFG = {}
 
 
 def now():
@@ -231,11 +232,14 @@ def notify(conn, since):
 
 
 def main():
+    with open(os.path.join(BASE, "config.json"), encoding="utf-8") as config:
+        CFG.update(json.load(config))
     os.makedirs(os.path.join(BASE, "logs"), exist_ok=True)
     lock = open(os.path.join(BASE, "data", ".lock") if os.path.isdir(os.path.join(BASE, "data")) else os.path.join(BASE, ".lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        lock.close()
         log("上一轮还在运行，跳过")
         return
     only = None
@@ -245,6 +249,7 @@ def main():
     start = now()
     days = CFG.get("回看天数", 3)
     total_new = 0
+    new_ggzy = []
     for key, (fn, kwkey) in SOURCES.items():
         if only and key not in only:
             continue
@@ -264,6 +269,8 @@ def main():
                 conn.execute("INSERT INTO tenders(id,source,title,url,region,notice_type,publish_time,deadline,buyer,kw,first_seen) "
                              "VALUES(:id,:source,:title,:url,:region,:notice_type,:publish_time,:deadline,:buyer,:kw,:first_seen)", t)
                 new += 1
+                if key == "ggzy" and "/html/b/" in t["url"]:
+                    new_ggzy.append(t)
             conn.commit()
         except Exception as e:
             err = str(e)[:300]
@@ -275,6 +282,15 @@ def main():
     if "--no-score" not in sys.argv:
         log("AI 打分完成", score(conn), "条")
     notify(conn, start)
+    # 先完成打分和通知，详情网络请求不占用入库事务。
+    if new_ggzy:
+        try:
+            from bidcheck.ggzy import enrich
+            enrich(conn, new_ggzy, log)
+        except Exception as exc:
+            log("ggzy 详情补全跳过", exc)
+    conn.close()
+    lock.close()
     log("本轮结束，新增", total_new)
 
 

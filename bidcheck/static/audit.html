@@ -118,6 +118,14 @@
         width: 100%;
         background: #fcfdfd;
       }
+      .source {
+        margin-left: 8px;
+        color: #076e65;
+      }
+      #draft input:placeholder-shown {
+        border-color: #b97d19;
+        background: #fff7e6;
+      }
       textarea {
         resize: vertical;
       }
@@ -334,15 +342,27 @@
       }
       async function draft(id, announcement = "") {
         oid = null
-        const p = id ? await api("prefill", { project_id: id, announcement }) : {}
+        const p = id ? await api("prefill", { project_id: id, announcement: announcement.trim() || undefined }) : {}
+        const source = (key) => `<small class="source">预填来源 · ${esc(p.sources[key])}</small>`
+        const field = (key, label, attr = "") =>
+          input(key, label + source(key), p[key], `placeholder="请核实后填写" ${attr}`)
         view.innerHTML = `<section><h1>预约体检</h1><p>先核对公告编号和实际投标企业。预约草稿不占用独家锁。</p>
-  <form id="lookup"><div class="row">${input("id", "标讯 ID", id, "required")}${input("announcement", "公告文字（可选，仅本地解析编号）", announcement)}${submit("预填项目信息")}</div></form></section>
+  <form id="lookup">
+    <label>公告原文（可选，留空自动查找本机公告.txt）
+      <textarea name="announcement" rows="3">${esc(announcement)}</textarea></label>
+    <div class="row">${input("id", "标讯 ID" + (id ? source("project_id") : ""), id, "required")}${submit("预填项目信息")}</div>
+  </form></section>
   ${
     id
-      ? `<section><h2>项目与套餐</h2><form id="draft"><div class="grid">
-  ${input("title", "项目名称", p.title, "required")}${input("project_number", "项目编号（可手填）", p.project_number)}
-  ${input("purchaser", "采购人", p.purchaser)}${input("region", "地区", p.region)}
-  ${input("bid_deadline", "投标截止时间", p.bid_deadline)}${input("url", "公告链接", p.url)}
+      ? `<section><h2>项目信息</h2><p>黄色空栏请核实后补填。再次预填会重新读取项目资料。</p>
+  <form id="draft"><div class="grid">
+  ${field("title", "项目名称", "required")}${field("project_number", "项目编号")}
+  ${field("purchaser", "采购人")}${field("agency", "代理机构")}
+  ${field("region", "地区")}${field("category", "类别")}
+  ${field("bid_deadline", "投标截止时间")}${field("url", "公告链接")}
+  ${field("budget", "预算金额（元）")}${field("price_ceiling", "最高限价（元）")}</div>
+  ${p.ceiling_reference ? `<p class="notice">限价参考 ${esc(p.ceiling_reference)} 元${source("ceiling_reference")}。仅查到预算，请审核人核对原件后确认最高限价。</p>` : ""}
+  <h2>委托与套餐</h2><div class="grid">
   ${input("customer_id", "投标企业全称 / ID", "", "required")}${input("package_id", "采购包号")}
   ${input("page_count", "投标页数", 0, 'type="number" min="0" required')}
   <label>套餐<select name="plan">${Object.entries(index.plans)
@@ -425,7 +445,7 @@
     .join("")}
   <form id="price"><div id="lines">${(price.calculation_trace || [{}]).map(priceRow).join("")}</div>
   ${btn("line", "＋ 添加明细")}<div class="grid">${input("declared_total", "填报总价（元）", price.declared_total)}
-  ${input("upper", "人民币大写", price.upper)}${input("ceiling", "最高限价（元）", price.ceiling)}</div>${submit("复算并登记差异")}</form>
+  ${input("upper", "人民币大写", price.upper)}${input("ceiling", "最高限价（元）", price.engine ? price.ceiling : snap.project.price_ceiling)}</div>${submit("复算并登记差异")}</form>
   ${price.engine ? `<p class="notice">复算合计 ${esc(price.recalculated_total ?? "未知")}　差额 ${esc(price.difference ?? "未知")}　待人工确认</p>` : ""}</section>`
       }
       function findingForm(f = {}) {
@@ -453,6 +473,8 @@
   <h1>${esc(o.title)}</h1><p>${esc(o.project_number || "无编号")}　${esc(o.purchaser)}　采购包 ${esc(o.package_id || "—")}</p>
   <div class="grid"><div>委托方　${esc(o.customer_id)}</div><div>套餐　${o.plan} 元 · ${o.page_count} 页</div>
   <div>复查　${o.review_used} / ${o.review_quota} 次</div><div>投标截止　${esc(o.bid_deadline)}</div>
+  <div>代理机构　${esc(snap.project.agency || "—")}</div><div>预算（元）　${esc(snap.project.budget || "—")}</div>
+  <div>最高限价（元）　${esc(snap.project.price_ceiling || "待核实")}</div>
   <div>交付期限　${esc(o.delivery_deadline || "尚未开始")}</div><div>线下收款　${esc(o.fee || "—")} ${esc(o.payment_method)}</div></div>
   ${step(o)}</section>${files(o, list, reviews)}${editing ? aids(snap) : ""}
   <section><div class="bar"><h2>风险记录 · ${findings.length}</h2><span>红 ${snap.summary.red}　橙 ${snap.summary.orange}　黄 ${snap.summary.yellow}　灰 ${snap.summary.gray}</span></div>
