@@ -18,7 +18,9 @@ def review_time():
 
 
 class Conflict(ValueError):
-    pass
+    def __init__(self, message, *, lock_id=None):
+        super().__init__(message)
+        self.details = {"reason": message, "lock_id": lock_id}
 
 
 def fold_separators(value):
@@ -31,9 +33,9 @@ def fold_separators(value):
 
 def normalize(value):
     s = fold_separators(unicodedata.normalize("NFKC", value)).casefold()
-    s = re.sub(r"[\s()\[\]【】〔〕{}「」]", "", s)
+    s = re.sub(r"[\s()\[\]【】〔〕{}「」-]+", "-", s)
     # 数字段之间保留一个边界，避免 001-1 与 0011 相撞。
-    return re.sub(r"(?<!\d)-|-(?!\d)", "", re.sub("-+", "-", s))
+    return re.sub(r"(?<!\d)-|-(?!\d)", "", s)
 
 
 def project_key(project_number, purchaser, title):
@@ -47,24 +49,34 @@ def project_key(project_number, purchaser, title):
 
 
 def canonical_key(key):
-    """旧锁已保存标准化后的采购人长度，按原边界拆开再应用新规则。"""
+    """按旧锁保存的采购人长度拆分。无法还原的键返回 None，交由人工核对。"""
+    if not isinstance(key, str):
+        return None
     if key.startswith("no:"):
-        return "no:" + normalize(key[3:])
-    _, size, value = key.split(":", 2)
-    return project_key("", value[:int(size)], value[int(size):])
+        code = normalize(key[3:])
+        return "no:" + code if code else None
+    try:
+        kind, size, value = key.split(":", 2)
+        if kind != "name" or not re.fullmatch(r"[1-9][0-9]*", size):
+            return None
+        boundary = int(size)
+        return project_key("", value[:boundary], value[boundary:])
+    except ValueError:
+        return None
 
 
 def parse_number(text):
     original = unicodedata.normalize("NFKC", text)
     text = fold_separators(original)
     m = re.search(
-        r"(?:项目|采购|招标|公告)(?:编号|号)\s*[:：]?\s*([A-Za-z0-9\[\]【】()〔〕-]*\d[A-Za-z0-9-]*)",
+        r"(?:(?:项目|采购|招标|公告)(?:编号|号)|编号)\s*[:：]?\s*"
+        r"([A-Za-z0-9\[\]【】()〔〕-]*\d[A-Za-z0-9-]*)",
         text,
     )
     if not m:
-        # 仅接受明确带字母前缀及数字段的独立编号，日期和金额不作编号。
+        # 缺少编号标签时，字母和数字间必须有分隔符，避免误识别 ISO9001 等名称。
         m = re.search(
-            r"(?<![A-Za-z0-9])([A-Za-z]{2,12}-?[0-9]{3,}(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9])", text
+            r"(?<![A-Za-z0-9])([A-Za-z]{2,12}-[0-9]{3,}(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9])", text
         )
     if not m:
         return ""
@@ -157,10 +169,14 @@ class Orders:
         # 同一标讯手补编号时，仍与按采购人和标题锁定的写标服务互斥。
         # 旧版有效锁可能有多个不同的旧键映射到同一新键，逐一核对，保留各自释放记录。
         active = self.db.execute(
-            "SELECT project_key, project_id FROM project_exclusivity WHERE released_at IS NULL"
+            "SELECT lock_id, project_key, project_id FROM project_exclusivity WHERE released_at IS NULL"
         )
-        if any(pid == str(project["project_id"]) or canonical_key(old) == key for old, pid in active):
-            raise Conflict("项目已被锁定，请人工核对独家记录")
+        for lock_id, old, pid in active:
+            existing = canonical_key(old)
+            if existing is None:
+                raise Conflict("旧锁键无法规范化，请人工核对独家记录", lock_id=lock_id)
+            if pid == str(project["project_id"]) or existing == key:
+                raise Conflict("项目已被锁定，请人工核对独家记录", lock_id=lock_id)
         lock = {k: project[k] for k in ("project_id", "project_number", "purchaser", "customer_id")}
         lock.update(
             project_key=key,
@@ -209,7 +225,8 @@ class Orders:
         self.update(status="独家冲突检查", project_key=key)
         try:
             self.acquire(self.order, "体检")
-        except Conflict:
+        except Conflict as exc:
+            self.log("独家冲突", None, exc.details)
             self.update(status="冲突拒单")
         else:
             self.update(status="检查通过")

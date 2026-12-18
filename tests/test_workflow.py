@@ -18,7 +18,7 @@ from docx import Document
 from openpyxl import load_workbook
 
 import bidcheck
-from bidcheck.orders import due
+from bidcheck.orders import canonical_key, due, parse_number
 from toolkit.scripts import checklist
 
 
@@ -108,6 +108,19 @@ class Workflow(unittest.TestCase):
         self.assertEqual(key("ＡＢ〔 ２ 〕", "", ""), key("ab(2)", "", ""))
         self.assertEqual(key("", "A B", "海报（印刷）"), key("", "ａｂ", "海报【印刷】"))
         self.assertNotEqual(key("", "ab", "c"), key("", "a", "bc"))
+
+    def test_parse_number_requires_separator_without_label(self):
+        for title in (
+            "ISO9001质量管理体系认证项目", "采购公告：LED3000灯具",
+            "关于HACCP2024年度服务", "GB19001质量标准",
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(parse_number(title), "")
+        for label in ("项目编号", "编号", "采购编号", "项目号"):
+            with self.subTest(label=label):
+                self.assertEqual(parse_number(label + "：FJ001"), "FJ001")
+        for number in ("FJ-001", "FJ_001", "FJ—001"):
+            self.assertEqual(parse_number(f"关于{number}的公告"), number)
 
     def test_concurrent_cross_package_different_notices(self):
         ids = [
@@ -372,6 +385,17 @@ class Workflow(unittest.TestCase):
         self.oid = self.draft("b", "乙", project_number="ＦＪ＿００１")
         self.assertEqual(self.op("check")["status"], "冲突拒单")
 
+    def test_project_key_brackets_and_spaces_between_digits(self):
+        key = bidcheck.project_key
+        for number in (
+            "FJ-001(1)", "FJ-001（1）", "FJ-001[1]", "FJ-001【1】",
+            "FJ-001 1", "FJ-001 \t【 1 】", "FJ-(001)1",
+        ):
+            with self.subTest(number=number):
+                self.assertEqual(key(number, "", ""), key("FJ-001-1", "", ""))
+                self.assertNotEqual(key(number, "", ""), key("FJ-0011", "", ""))
+                self.assertEqual(key("", "甲", number), key("", "甲", "FJ-001-1"))
+
     def test_legacy_lock_keys_still_conflict(self):
         self.call("bid", project_id="a", customer_id="甲")
         for old, fields in [
@@ -383,6 +407,33 @@ class Workflow(unittest.TestCase):
                 con.commit()
             self.oid = self.draft("b", "乙", **fields)
             self.assertEqual(self.op("check")["status"], "冲突拒单")
+
+    def test_invalid_legacy_lock_conflict_and_audit(self):
+        lock = self.call("bid", project_id="a", customer_id="甲")
+        with closing(sqlite3.connect(self.db)) as con:
+            con.execute("UPDATE project_exclusivity SET project_key='name:1:_项目'")
+            con.commit()
+            self.oid = self.draft("b", "乙")
+            self.assertEqual(self.op("check")["status"], "冲突拒单")
+            with self.assertRaisesRegex(bidcheck.Conflict, "旧锁"):
+                self.call("bid", project_id="c", customer_id="丙", start=lambda db: self.fail())
+            logs = con.execute(
+                "SELECT order_id, after_value FROM audit_log "
+                "WHERE action IN ('独家冲突', 'bid 失败') ORDER BY log_id"
+            ).fetchall()
+        self.assertEqual([oid for oid, _ in logs], [self.oid, None])
+        for _, value in logs:
+            details = json.loads(value)
+            self.assertIn("旧锁", details["reason"])
+            self.assertEqual(details["lock_id"], lock["lock_id"])
+        self.assertEqual([r["project_key"] for r in self.call("index")["locks"]], ["name:1:_项目"])
+        self.call("release", lock_id=lock["lock_id"], reason="已人工核实")
+        self.assertEqual(self.call("check", order_id=self.draft("b"))["status"], "检查通过")
+
+    def test_canonical_key_rejects_invalid_legacy_formats(self):
+        for old in ("broken", "no:--", "name:x:甲乙", "name:-1:甲乙", "name:1:甲/", "other:1:甲乙"):
+            with self.subTest(old=old):
+                self.assertIsNone(canonical_key(old))
 
     def test_gray_008_requires_confirmation(self):
         self.auditing("目录")
@@ -404,9 +455,12 @@ class Workflow(unittest.TestCase):
     def test_reject_windows_junction_and_file_reparse_point(self):
         self.paid()
         file = self.upload()
-        path, = self.root.rglob("*.bin")
+        root = self.root.resolve()
+        path, = root.rglob("*.bin")
         original = Path.lstat
-        for unsafe in (self.root / "audit", path.parent.parent, path.parent, path):
+        for unsafe in (root / "audit", path.parent.parent, path.parent, path):
+            unsafe = unsafe.resolve()
+
             def lstat(target):
                 info = original(target)
                 if target == unsafe:
@@ -421,6 +475,14 @@ class Workflow(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "重解析点"):
                         self.upload()
         self.assertEqual(self.download(file), b"bid")
+
+    def test_save_limits_generated_report(self):
+        self.auditing("签章")
+        with patch("bidcheck.limits.MAX_UPLOAD", 3):
+            with self.assertRaisesRegex(ValueError, "3 字节"):
+                self.op("export", kind="draft")
+        self.assertFalse((self.root / "audit" / self.oid / "报告").exists())
+        self.assertEqual(self.op("export", kind="draft")["version"], 1)
 
     def test_second_review_same_actor_and_time_boundary(self):
         self.auditing("签章")

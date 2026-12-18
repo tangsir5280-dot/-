@@ -27,6 +27,11 @@ def validate(category, filename):
         raise ValueError("非法文件名或分类")
 
 
+def validate_size(body):
+    if not body or memoryview(body).nbytes > limits.MAX_UPLOAD:
+        raise ValueError(f"文件为空或超过 {limits.MAX_UPLOAD} 字节")
+
+
 def reject_link(path):
     try:
         info = path.lstat()
@@ -57,6 +62,7 @@ def path_for(root, file, create=False):
 
 class Files:
     def save(self, category, filename, body):
+        validate_size(body)
         version = self.db.execute(
             "SELECT COALESCE(MAX(version),0)+1 FROM audit_file WHERE order_id=? AND category=?",
             (self.oid, category),
@@ -97,8 +103,7 @@ class Files:
 
     def upload(self, category, filename, body):
         validate(category, filename)
-        if not body or len(body) > limits.MAX_UPLOAD:
-            raise ValueError(f"文件为空或超过 {limits.MAX_UPLOAD} 字节")
+        validate_size(body)
         if category == "整改版":
             self.require("待客户整改", "复查中")
             self.quota()

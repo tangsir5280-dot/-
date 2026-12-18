@@ -73,7 +73,7 @@ class LocalHTTP(unittest.TestCase):
                 conn.request("GET", path, headers=headers)
             else:
                 if isinstance(data, bytes):
-                    headers["Content-Type"] = "application/octet-stream"
+                    headers.setdefault("Content-Type", "application/octet-stream")
                 else:
                     headers["Content-Type"] = "application/json"
                     data = json.dumps(data)
@@ -154,6 +154,23 @@ class LocalHTTP(unittest.TestCase):
             with self.subTest(route=route):
                 self.assertEqual(self.request(route, data)[0], status)
 
+    def test_invalid_content_length_returns_fixed_error(self):
+        for length in ("bad-length", "+2", "-1", "0_2", "9" * 5000):
+            with self.subTest(length=length[:20]):
+                code, raw = self.request("/api/audit/index", {}, **{"Content-Length": length})
+                self.assertEqual((code, json.loads(raw)), (400, {"err": "请求格式错误"}))
+        headers = {"Content-Length": "2", "content-length": "2"}
+        code, raw = self.request("/api/audit/index", {}, **headers)
+        self.assertEqual((code, json.loads(raw)), (400, {"err": "请求格式错误"}))
+
+    def test_deep_json_returns_fixed_error(self):
+        # C 解码器的递归上限可能高于 Python 的 sys.getrecursionlimit()。
+        depth = 50_000
+        for body in (b'{"a":' + b"[" * depth + b"]" * depth + b"}", b"{", b"\xff"):
+            with self.subTest(size=len(body)):
+                code, raw = self.request("/api/audit/index", body, **{"Content-Type": "application/json"})
+                self.assertEqual((code, json.loads(raw)), (400, {"err": "请求格式错误"}))
+
     @patch("bidcheck.limits.MAX_UPLOAD", 3)
     def test_configurable_upload_limit(self):
         oid = call(self.db, "draft", project_id="x", customer_id="甲")["order_id"]
@@ -164,6 +181,7 @@ class LocalHTTP(unittest.TestCase):
         route = "/api/audit/upload?" + urlencode(params)
         self.assertEqual(json.loads(self.request("/api/audit/index", {})[1])["max_upload_bytes"], 3)
         self.assertEqual(self.request(route, b"1234")[0], 400)
-        with self.assertRaisesRegex(ValueError, "3 字节"):
-            call(self.db, "upload", **params, body=b"1234")
+        for body in (b"1234", memoryview(b"1234").cast("H")):
+            with self.assertRaisesRegex(ValueError, "3 字节"):
+                call(self.db, "upload", **params, body=body)
         self.assertEqual(json.loads(self.request(route, b"123")[1])["version"], 1)

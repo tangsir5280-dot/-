@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import sys
 from pathlib import Path
 from subprocess import SubprocessError
 from urllib.parse import parse_qs, quote, urlsplit
@@ -34,6 +35,17 @@ def local(handler):
     )
 
 
+def content_length(headers):
+    lengths = headers.get_all("Content-Length", [])
+    raw = lengths[0].strip(" \t") if len(lengths) == 1 else ""
+    if not raw.isascii() or not raw.isdecimal():
+        raise ValueError("请求格式错误")
+    digits = raw.lstrip("0") or "0"
+    if len(digits) > len(str(sys.maxsize)):
+        raise ValueError("请求格式错误")
+    return int(digits)
+
+
 def handle(handler, db):
     url = urlsplit(handler.path)
     if not url.path.startswith(PREFIX):
@@ -53,7 +65,7 @@ def handle(handler, db):
         }:
             handler.send(404, {"err": "无此操作"})
         else:
-            length = int(handler.headers.get("Content-Length", 0))
+            length = content_length(handler.headers)
             upload = action == "upload"
             if not 0 < length <= (limits.MAX_UPLOAD if upload else 2 * 1024**2):
                 raise ValueError("请求大小无效")
@@ -68,7 +80,10 @@ def handle(handler, db):
                 data = {k: v[0] for k, v in parse_qs(url.query).items()}
                 data["body"] = body
             else:
-                data = json.loads(body, parse_float=str)
+                try:
+                    data = json.loads(body, parse_float=str)
+                except (ValueError, RecursionError):
+                    raise ValueError("请求格式错误") from None
             result = call(db, action, **data)
             if action == "download":
                 name, content = result

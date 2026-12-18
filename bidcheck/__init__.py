@@ -72,7 +72,10 @@ def call(db, action, *, actor="审核人", order_id=None, **params):
             con.rollback()
             for path in session.created:
                 path.unlink(missing_ok=True)
-            session.log(action + " 失败", None, {"error": type(error).__name__})
+            details = {"error": type(error).__name__}
+            if isinstance(error, Conflict):
+                details.update(error.details)
+            session.log(action + " 失败", None, details)
             con.commit()
             raise
 
