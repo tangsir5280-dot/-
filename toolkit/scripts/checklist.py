@@ -5,7 +5,10 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter as col
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from plan import OUT, PLANS, rules
+if __package__:
+    from .plan import OUT, PLANS, rules
+else:
+    from plan import OUT, PLANS, rules
 
 NAVY, TEAL, INK = "173553", "086963", "193951"
 RISK = {"红": ("FFD8D9", "9B192B"), "橙": ("FFE1C0", "984000"),
@@ -81,7 +84,7 @@ def highlight(s, cells, expr, level="红"):
 def checks(w):
     data = rules()
     s = sheet(w, "100条规则", "投标文件体检  /  逐条审核",
-              "蓝底可填。先判适用性，再选检查结果。按有效条款调整风险，所有红项须双人复核，灰项须人工确认。",
+              "蓝底可填。先判适用性，再选检查结果。按有效条款调整风险，所有红项须单人两遍复核，灰项须人工确认。",
               "编号 分组 检查点 依据 默认风险 审核方式 是否适用 检查结果 问题位置 整改建议 复查状态 调整等级 实际风险 采购依据及原文 差异及影响 人工复核",
               [8, 23, 51, 11, 12, 13, 13, 17, 25, 32, 15, 12, 12, 30, 27, 15],
               104, "GHIJKLNOP", freeze="C5", height=47)
@@ -96,12 +99,12 @@ def checks(w):
     choice(s, "H5:H104", "未检查 已通过 未通过 部分响应 未提供 需人工确认 不适用")
     choice(s, "K5:K104", REVIEW)
     choice(s, "L5:L104", "红 橙 黄 灰")
-    choice(s, "P5:P104", "待复核 已人工确认 已双人复核")
+    choice(s, "P5:P104", "待复核 已人工确认 已完成两遍复核")
     for level in RISK:
         highlight(s, "E5:E104", f'$E5="{level}"', level)
         highlight(s, "M5:M104", f'$M5="{level}"', level)
         highlight(s, "H5:H104", f'$M5="{level}"', level)
-    highlight(s, "P5:P104", 'AND($M5="红",$P5<>"已双人复核")')
+    highlight(s, "P5:P104", 'AND($M5="红",$P5<>"已完成两遍复核")')
     highlight(s, "G5:H104", 'OR(AND($G5="不适用",$H5<>"不适用"),AND($G5="适用",$H5="不适用"))')
     return list(dict.fromkeys(r[1] for r in data))
 
@@ -109,7 +112,7 @@ def checks(w):
 def summary(w, groups):
     s = sheet(w, "风险统计", "初审风险统计  /  按实际等级与分组",
               "按规则行计数。未判定、未检查和不适用均不计风险。红项待复核数清零后仍须人工审签。",
-              "分组 规则数 红 橙 黄 灰 风险合计 已通过 不适用 待处理 红项待双审",
+              "分组 规则数 红 橙 黄 灰 风险合计 已通过 不适用 待处理 红项待第二遍复核",
               [29, 12, 10, 10, 10, 10, 14, 12, 12, 12, 17], 16, height=28)
     s.auto_filter.ref = None
     for j, (bg, fg) in enumerate(RISK.values(), 3):
@@ -128,7 +131,7 @@ def summary(w, groups):
         s[f"H{i}"] = start + f'{ref("G")},"适用",{ref("H")},"已通过")'
         s[f"I{i}"] = start + f'{ref("G")},"不适用",{ref("H")},"不适用")'
         s[f"J{i}"] = f"=B{i}-SUM(G{i}:I{i})"
-        s[f"K{i}"] = f'=C{i}-COUNTIFS({ref("B")},$A{i},{ref("M")},"红",{ref("P")},"已双人复核")'
+        s[f"K{i}"] = f'=C{i}-COUNTIFS({ref("B")},$A{i},{ref("M")},"红",{ref("P")},"已完成两遍复核")'
     for k in "ABCDEFGHIJK":
         s[f"{k}17"] = "全部分组" if k == "A" else f"=SUM({k}5:{k}16)"
         style(s[f"{k}17"], NAVY, "FFFFFF", 11, True)
@@ -214,8 +217,8 @@ def register(w):
     choice(s, "L5:L204", "定制写标书 人工体检 人工修改 深度咨询")
     choice(s, "M5:M204", "预约 已锁定 审核中 已交付 结束 冲突拒单")
     s = sheet(w, "订单登记", "内部台账  /  首批十单",
-              "先核实独家并锁定，再确认订单。记录实付、版本和约定时间。未经双人复核不得发布红色问题。",
-              "订单 企业 项目编号 截止时间 套餐 独家检查 收款 主审 复核 状态 采购包 页数 投标版本 实付金额（元） 约定交付时间 实际交付时间 已用复查次数 人工分钟 资料删除或返还记录",
+              "先核实独家并锁定，再确认订单。记录实付、版本和约定时间。未经单人两遍复核不得发布红色问题。",
+              "订单 企业 项目编号 截止时间 套餐 独家检查 收款 首次审核 第二遍复核 状态 采购包 页数 投标版本 实付金额（元） 约定交付时间 实际交付时间 已用复查次数 人工分钟 资料删除或返还记录",
               [9, 26, 24, 22, 19, 15, 14, 13, 13, 18, 14, 10, 15, 18, 22, 22, 17, 14, 30],
               14, "BCDEFGHIJKLMNOPQRS", freeze="C5", height=37)
     for i in range(5, 15):
@@ -228,11 +231,11 @@ def register(w):
     choice(s, "E5:E14", " ".join(PLANS))
     choice(s, "F5:F14", "待核实 已锁定 冲突拒单")
     choice(s, "G5:G14", "待付款 已收款 已退款 部分退款")
-    choice(s, "J5:J14", "草稿 独家冲突检查 冲突拒单 检查通过 待付款 待资料 待初审 AI处理中 人工审核中 双人复核中 已交付 待客户整改 复查中 已完成 按约删除资料")
+    choice(s, "J5:J14", "草稿 独家冲突检查 冲突拒单 检查通过 待付款 待资料 待初审 AI处理中 人工审核中 单人两遍复核中 已交付 待客户整改 复查中 已完成 按约删除资料")
     highlight(s, "F5:F14", 'F5="冲突拒单"')
 
 
-def build():
+def workbook():
     w = Workbook()
     w.remove(w.active)
     w.calculation.calcMode = "auto"
@@ -241,4 +244,8 @@ def build():
     price(w)
     followup(w)
     register(w)
-    w.save(OUT / "投标体检检查表.xlsx")
+    return w
+
+
+def build():
+    workbook().save(OUT / "投标体检检查表.xlsx")

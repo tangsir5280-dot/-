@@ -6,7 +6,10 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-from plan import OUT, ARTICLES, BANNED, CONSENT, MATERIALS, PRICES, rows
+if __package__:
+    from .plan import OUT, ARTICLES, BANNED, CONSENT, MATERIALS, PRICES, rows
+else:
+    from plan import OUT, ARTICLES, BANNED, CONSENT, MATERIALS, PRICES, rows
 
 NAVY, TEAL = "213F5D", "006B65"
 TINT = {"红": "FADADB", "橙": "FFE3C4", "黄": "FFF0B8", "灰": "DEE6EC"}
@@ -227,7 +230,7 @@ def report():
     para(d, "【项目名称】", 18, TEAL, True, before=26, after=14)
     para(d, "委托单位【全称】　　　报告编号【填写】　　　报告日期【填写】", 11)
     para(d, "服务套餐【版本及价格】　审核版本【填写】　报告性质【初审或复查】", 11)
-    para(d, "主审【填写】　　　　　复核【填写】　　　　　保密等级　仅限委托方使用", 11, after=22)
+    para(d, "审核人【填写】　两遍确认时间【填写】　　　　　保密等级　仅限委托方使用", 11, after=22)
     heading(d, "01　项目概况")
     table(d, ["项目", "以最终有效文件为准"], [
         ["项目名称及编号", "【名称】　【编号】"],
@@ -252,7 +255,7 @@ def report():
     heading(d, "03　风险总览")
     table(d, ["风险", "问题数", "可能影响", "处理要求"],
           [[x, "【　】", y, z] for x, y, z in [
-              ("红", "资格、符合性、投标有效性或递交", "优先整改，双人复核"),
+              ("红", "资格、符合性、投标有效性或递交", "优先整改，单人两遍复核"),
               ("橙", "评分或证明充分性", "提交前尽量补齐"),
               ("黄", "格式、一致性或履约表达", "核实并统一"),
               ("灰", "证据不足、规则冲突或状态未知", "人工确认，不作通过处理"),
@@ -264,7 +267,7 @@ def report():
         para(d, f"{i}.  【问题编号、具体动作、责任人及完成时点】")
     para(d, "红色表示可能存在重大风险，最终审查结论由有权机构作出。", 10)
     for n, (key, label, note) in enumerate([
-        ("红", "红色风险明细", "【条款有效性、替代或豁免条件、优先级及双人复核记录】"),
+        ("红", "红色风险明细", "【条款有效性、替代或豁免条件、优先级及单人两遍复核记录】"),
         ("橙", "橙色风险明细", "【评分要求、待补的真实证明材料及对应评分项】"),
         ("黄", "黄色风险明细", "【应统一的文件、字段及同步修改位置】"),
         ("灰", "灰色待确认事项", "【未验证原因、人工确认路径及客户动作】"),
