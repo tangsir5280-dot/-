@@ -18,7 +18,7 @@ python -m unittest discover -s tests -v
 ## 接入现有雷达
 
 1. 暂停服务，备份数据库。将 `bidcheck/`、`toolkit/scripts/`、`docs/bid-check-plan.md` 按仓库相对路径放在原 `server.py` 同级。工具包从方案加载 001–100 规则、A–L 分组、风险级别和套餐文字。保留本分支对两个脚本的包导入和内存构建支持。
-2. 备份原看板和抓取脚本，将 [server.py](integration/radar/server.py)、[dashboard.html](integration/radar/dashboard.html)、[radar.py](integration/radar/radar.py) 覆盖到雷达根目录，复制 [scripts/backfill_ggzy_buyer.py](scripts/backfill_ggzy_buyer.py) 到根目录下的 `scripts/`。保留原有的 `.venv/`、`logs/`、`data/`、`gen_bid.py` 和 `config.json`。若本机看板另有定制，可参照[接入补丁](integration/server_patch.md)手动接入。初始化会创建体检表及索引，并为旧库补两遍确认时间字段。旧版待复核订单退回人工审核，须重新确认并生成正式版。已交付的历史报告保留，缺少两遍确认记录的历史订单无法重新生成正式版。
+2. 备份原看板和抓取脚本，将 [server.py](integration/radar/server.py)、[dashboard.html](integration/radar/dashboard.html)、[radar.py](integration/radar/radar.py) 覆盖到雷达根目录，复制 [scripts/backfill_ggzy_buyer.py](scripts/backfill_ggzy_buyer.py) 和 [scripts/mark_auctions.py](scripts/mark_auctions.py) 到根目录下的 `scripts/`。保留原有的 `.venv/`、`logs/`、`data/`、`gen_bid.py` 和 `config.json`。若本机看板另有定制，可参照[接入补丁](integration/server_patch.md)手动接入。初始化会创建体检表及索引，并为旧库补两遍确认时间字段。旧版待复核订单退回人工审核，须重新确认并生成正式版。已交付的历史报告保留，缺少两遍确认记录的历史订单无法重新生成正式版。
 3. 上线前核对历史服务。旧的 `bid_state` 不含实际投标人，无法自动还原独家关系。可在本机 Python 中对每个仍有效的写标项目调用下例，替换示例值。这只登记锁，不启动写标。
 
 ```python
@@ -37,7 +37,22 @@ bidcheck.call(db, "bid", actor="审核人", project_id="已有标讯ID",
 
 请核实采购人、代理机构、项目编号、递交时间和金额，尤其注意多包和更正公告。时间精确到分，优先取递交截止时间，缺失时参考开标时间。金额以元为单位，使用十进制字符串。`budget` 仅表示预算，只有预算时另返回 `ceiling_reference` 并提示核实。`price_ceiling` 仅来自明确的最高限价或人工填写。草稿将代理机构和金额存入 `audit_analysis`，首次手工复算带入已登记的最高限价。仍须核对原表和更正文件。
 
-雷达在原打分与通知结束后，为本轮新入库的 ggzy 标讯读取详情。仅补空的 `buyer` 和 `deadline`。编号按标讯 ID 单独保存在 `ggzy_project_number`，便于查重和预填，保留原有 `tenders` 结构和人工备注。详情请求间隔随机 2–4 秒，每轮最多 30 条，失败记日志并继续，本轮不重试。超额的记录可用下列脚本补录。
+采购人优先取采购人、招标人或采购单位，缺失时再找项目业主。自采公告支持“公司现就……采购”和公司单列、正文以“因我公司”起头的格式。只有项目标题或编号时，不用标题推断单位。工程总投资和合同估算金额不填入预算或最高限价。
+
+### 拍卖排除
+
+雷达排除标题含“拍卖”的标讯。正文中“拍卖类型”“标的名称”“起拍价”同时出现至少两项也会排除。普通采购清单只有“标的名称”时保留。
+
+历史库用下列脚本检查，支持 `--db` 指定数据库。默认和 `--dry-run` 均只读，列出匹配的 ID 和标题。核对并备份数据库后再执行 `--apply`，匹配行的状态会改为“不投”，原备注前只加一次 `[拍卖自动排除]`，不删除记录。脚本不联网，检查标题、已有正文列（`body`、`content`、`text`、`announcement`）及按 `.id` 匹配的本地 `公告.txt`。原版雷达表不存正文，未归档的老记录只能按标题判定。
+
+```bash
+python scripts/mark_auctions.py
+python scripts/mark_auctions.py --apply
+```
+
+### ggzy 详情与补录
+
+雷达对过滤、去重后的 ggzy 新候选先查详情排除拍卖，再入库、打分和通知。复用同一次请求补空的 `buyer` 和 `deadline`，将编号按标讯 ID 保存在 `ggzy_project_number`。保留原有 `tenders` 结构及人工备注。详情请求间隔随机 2–4 秒，每轮最多 30 条。超额或请求失败的详情暂不入库，写日志，本轮不重试。超额时在 `ggzy_screen_cursor` 记录进度，下轮从上一批末尾 ID 之后循环检查仍在抓取范围内的候选。若候选已不在回看范围内，需要扩大回看天数重新抓取。
 
 在部署目录运行，默认访问详情并打印拟补值，数据库只读。脚本只选取采购人为空且有 ggzy 详情地址的标讯，限速同上。确认后再加 `--apply`，写入时重新请求并保护已有值。每批满 30 条会在标准错误输出下一批的 `--after` 参数，预览与写入同一批时请使用相同的起点。可通过 `--db` 指定其他数据库。
 

@@ -14,7 +14,7 @@ from unittest.mock import Mock, call, patch
 import bidcheck
 from bidcheck import ggzy
 from integration.radar import radar
-from scripts import backfill_ggzy_buyer
+from scripts import backfill_ggzy_buyer, mark_auctions
 
 
 URL = "https://www.ggzy.gov.cn/information/deal/html/b/370000/1.html"
@@ -55,7 +55,7 @@ class GgzyTests(unittest.TestCase):
         self.conn.commit()
         return row
 
-    def test_only_new_kept_ggzy_after_scoring(self):
+    def test_only_new_kept_ggzy_before_scoring(self):
         self.add_row("ggzy:old")
         (self.base / "config.json").write_text(json.dumps({
             "关键词": ["宣传片"], "排除公告类型词": [], "排除词": ["结果"],
@@ -65,10 +65,26 @@ class GgzyTests(unittest.TestCase):
             dict(id=tid, title=title, url="/information/deal/html/a/370000/1.html")
             for tid, title in (("old", "宣传片"), ("excluded", "宣传片结果"), ("new", "宣传片"))
         ]
+        records.extend([
+            dict(id="title", title="宣传片设备拍卖公告"),
+            dict(id="body", title="资产处置公告", content="拍卖类型：线上 标的名称：设备 起拍价：一万元"),
+            dict(id="detail", title="资产处置公告", url="/information/deal/html/a/310000/2.html"),
+        ])
         listing = {"data": {"records": records}}
 
+        def detail(request, **kwargs):
+            self.assertEqual(self.conn.execute(
+                "SELECT count(*) FROM tenders WHERE id='ggzy:detail'").fetchone()[0], 0)
+            if request.full_url == URL:
+                return response()
+            stream = io.BytesIO("<p>拍卖类型：线上</p><p>标的名称：设备</p>起拍价：100元".encode())
+            stream.headers = Message()
+            return stream
+
+        self.fetch.side_effect = detail
+
         def score(conn):
-            self.fetch.assert_not_called()
+            self.assertEqual(self.fetch.call_count, 2)
             self.assertEqual(conn.execute("SELECT count(*) FROM tenders").fetchone()[0], 2)
             return 2
 
@@ -78,8 +94,9 @@ class GgzyTests(unittest.TestCase):
               patch.object(radar, "notify"), patch.object(radar, "log")):
             radar.main()
         scoring.assert_called_once()
-        self.fetch.assert_called_once()
-        self.assertEqual(self.fetch.call_args.args[0].full_url, URL)
+        self.assertEqual([c.args[0].full_url for c in self.fetch.call_args_list],
+                         [URL, URL.replace("370000/1", "310000/2")])
+        self.assertEqual(self.conn.execute("SELECT new FROM runs").fetchone()[0], 1)
         self.assertEqual(self.conn.execute("SELECT buyer FROM tenders WHERE id='ggzy:old'").fetchone()[0], "")
         bidcheck.init(self.db)
         project = bidcheck.call(self.db, "prefill", project_id="ggzy:new")
@@ -88,6 +105,30 @@ class GgzyTests(unittest.TestCase):
         self.assertEqual(project["project_number"], "SD-001")
         for field in ("purchaser", "bid_deadline", "project_number"):
             self.assertEqual(project["sources"][field], "标讯库")
+
+    def test_screening_limit_advances_past_auctions_and_timeouts(self):
+        pending = {
+            f"ggzy:{i:02d}": dict(id=f"ggzy:{i:02d}", title="器材", url=URL + f"?n={i}",
+                               source="ggzy", region="", notice_type="", publish_time="", first_seen="",
+                               buyer="", deadline="人工核实", kw="器材")
+            for i in range(31)
+        }
+
+        def detail(url):
+            self.assertFalse(self.conn.in_transaction)
+            if url.endswith("?n=0"):
+                raise TimeoutError()
+            if url.endswith("?n=30"):
+                return dict(purchaser="采购方", bid_deadline="2027-01-20 10:30", project_number="")
+            return None
+
+        with patch.object(ggzy, "fetch_detail", side_effect=detail) as fetch, patch.object(radar, "log"):
+            self.assertEqual(radar.insert_ggzy(self.conn, pending), 0)
+            self.assertEqual(fetch.call_count, 30)
+            self.assertEqual(radar.insert_ggzy(self.conn, pending), 1)
+            self.assertEqual(fetch.call_args_list[30], call(URL + "?n=30"))
+        self.assertEqual([tuple(row) for row in self.conn.execute("SELECT id,buyer,deadline FROM tenders")],
+                         [("ggzy:30", "采购方", "人工核实")])
 
     def test_failed_fetch_counts_toward_limit_no_retry(self):
         rows = [self.add_row(f"ggzy:{n}", url=URL + f"?n={n}") for n in range(31)]
@@ -146,3 +187,48 @@ class GgzyTests(unittest.TestCase):
                          "SD-001")
         backfill_ggzy_buyer.main(args + ["--apply"])
         self.assertEqual(self.fetch.call_count, 2)
+
+    def test_keep_normal_procurement_with_subjects(self):
+        radar.CFG.update({"排除公告类型词": [], "排除词": [], "保留公告类型词": []})
+        for name in ("上海市_06", "上海市_07", "福建省_04"):
+            with self.subTest(name=name):
+                raw = (Path(__file__).parent / f"fixtures/ggzy_{name}.txt").read_text("utf8")
+                self.assertTrue(radar.keep(dict(title=raw.splitlines()[1], body=raw, notice_type="")))
+        self.assertTrue(radar.keep(dict(title="宣传片", body="标的名称：设备。不得拍卖。", notice_type="")))
+
+    def test_mark_auctions_read_only_then_idempotent(self):
+        for tid in ("ggzy:title", "ggzy:body", "ggzy:file", "ggzy:normal"):
+            self.add_row(tid)
+        with self.conn:
+            self.conn.execute("UPDATE tenders SET title='设备拍卖公告', status='待定' WHERE id='ggzy:title'")
+            self.conn.execute("UPDATE tenders SET note=NULL WHERE id='ggzy:body'")
+            self.conn.execute("UPDATE tenders SET note='拍卖自动排除？' WHERE id='ggzy:normal'")
+        folder = self.base / "标书/资产处置"
+        folder.mkdir(parents=True)
+        (folder / ".id").write_text("ggzy:file", encoding="utf8")
+        (folder / "公告.txt").write_text("拍卖类型：网络\n标的名称：器材\n起 拍 价：99元", encoding="utf8")
+        args = ["--db", str(self.db)]
+        before = self.db.read_bytes()
+        with redirect_stdout(io.StringIO()) as out:
+            mark_auctions.main(args)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertEqual(out.getvalue().splitlines(), ["ggzy:file\t宣传片", "ggzy:title\t设备拍卖公告"])
+        with self.conn:
+            self.conn.execute("ALTER TABLE tenders ADD COLUMN content TEXT")
+            self.conn.execute("UPDATE tenders SET content='标的名称：设备 起拍价：1000元' WHERE id='ggzy:body'")
+        before = self.db.read_bytes()
+        with redirect_stdout(io.StringIO()) as out:
+            mark_auctions.main(args + ["--dry-run"])
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertIn("ggzy:body", out.getvalue())
+        for _ in range(2):
+            with redirect_stdout(io.StringIO()):
+                mark_auctions.main(args + ["--apply"])
+            rows = self.conn.execute("SELECT id,status,note FROM tenders ORDER BY id")
+            self.assertEqual([tuple(r) for r in rows], [
+                ("ggzy:body", "不投", "[拍卖自动排除]"),
+                ("ggzy:file", "不投", "[拍卖自动排除]人工备注"),
+                ("ggzy:normal", "新", "拍卖自动排除？"),
+                ("ggzy:title", "不投", "[拍卖自动排除]人工备注"),
+            ])
+        self.fetch.assert_not_called()

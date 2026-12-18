@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 from itertools import islice
 from urllib.parse import urlsplit
 
-from .announcement import parse_announcement
+from .announcement import is_auction, parse_announcement
 
 MAX_DETAILS = 30
 
@@ -63,19 +63,35 @@ def fetch_detail(url):
     parser = BodyText()
     parser.feed(body.decode(charset or "utf-8"))
     parser.close()
-    return parse_announcement("".join(parser.parts))
+    text = "".join(parser.parts)
+    if is_auction("", text):
+        return None
+    return parse_announcement(text)
 
 
-def enrich(conn, rows, log, *, dry_run=False):
-    """输入已去重的候选记录。抓取及等待期间不持有写锁，每条只尝试一次。"""
-    if not dry_run:
-        ensure_numbers(conn)
+def screened_details(rows, log):
+    """只返回已核验的非拍卖详情。调用方在请求和等待期间不持有写锁。"""
     for i, row in enumerate(islice(rows, MAX_DETAILS)):
-        tid = row["id"]
         if i:
             time.sleep(random.uniform(2, 4))
         try:
             detail = fetch_detail(row["url"])
+        except Exception as exc:
+            log("ggzy 详情读取失败", row["id"], exc)
+            continue
+        if detail is None:
+            log("ggzy 跳过资产拍卖", row["id"])
+            continue
+        yield row, detail
+
+
+def enrich(conn, rows, log, *, dry_run=False):
+    """历史补录只补空字段，单条失败不影响后续。"""
+    if not dry_run:
+        ensure_numbers(conn)
+    for row, detail in screened_details(rows, log):
+        tid = row["id"]
+        try:
             changes = {
                 key: detail[field]
                 for key, field in (("buyer", "purchaser"), ("deadline", "bid_deadline"))

@@ -12,6 +12,9 @@ LOG = os.path.join(BASE, "logs", "radar.log")
 BJ = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 sys.path.insert(0, BASE)  # 看板用 -I 启动，显式加入部署目录。
+from bidcheck.announcement import is_auction
+from bidcheck.ggzy import MAX_DETAILS, ensure_numbers, screened_details
+
 CFG = {}
 
 
@@ -68,6 +71,10 @@ def http(url, data=None, headers=None, json_body=None):
 
 
 # ---------------- 各来源 ----------------
+def notice_body(record):
+    return record.get("body") or record.get("content") or record.get("text") or record.get("announcement") or ""
+
+
 def src_ggzy(kws, days):
     end = datetime.now(BJ).date()
     beg = end - timedelta(days=days)
@@ -82,7 +89,8 @@ def src_ggzy(kws, days):
             yield dict(id="ggzy:" + r["id"], source="公共资源交易平台", title=r.get("title") or "",
                        url="https://www.ggzy.gov.cn" + (r.get("url") or "").replace("/html/a/", "/html/b/", 1), region=r.get("provinceText") or "",
                        notice_type=r.get("informationTypeText") or "", publish_time=r.get("publishTime") or "",
-                       deadline=r.get("deadline") or "", buyer="", kw=kw)
+                       deadline=r.get("deadline") or "", buyer="", kw=kw,
+                       body=notice_body(r))
         sleep(1.5, 3)
 
 
@@ -101,7 +109,7 @@ def src_cmcc(kws, days):
             yield dict(id="cmcc:" + r["id"], source="中国移动采购网", title=r.get("name") or "", url=url,
                        region=r.get("companyTypeName") or "", notice_type=r.get("publishOneType_dictText") or "",
                        publish_time=r.get("publishDate") or "", deadline=r.get("backDate") or "",
-                       buyer="中国移动" + (r.get("companyTypeName") or ""), kw=kw)
+                       buyer="中国移动" + (r.get("companyTypeName") or ""), kw=kw, body=notice_body(r))
         sleep(1.5, 3)
 
 
@@ -119,7 +127,7 @@ def src_telecom(kws, days):
             yield dict(id="telecom:" + str(r["id"]), source="中国电信阳光采购网", title=r.get("docTitle") or "", url=url,
                        region=r.get("provinceName") or "", notice_type=r.get("docType") or "",
                        publish_time=r.get("createDate") or "", deadline=r.get("pEndDate") or "",
-                       buyer="中国电信" + (r.get("provinceName") or ""), kw=kw)
+                       buyer="中国电信" + (r.get("provinceName") or ""), kw=kw, body=notice_body(r))
         sleep(1.5, 3)
 
 
@@ -164,7 +172,7 @@ def src_ccgp(kws, days):
                     yield dict(id="ccgp:" + (m.group(1) if m else href), source="中国政府采购网",
                                title=a.inner_text().strip(), url=href, region=region, notice_type=ntype,
                                publish_time=(meta[0] if meta else "").replace(".", "-"), deadline="",
-                               buyer=buyer, kw=kw)
+                               buyer=buyer, kw=kw, body="\n".join(meta))
                 sleep(6, 12)   # 政采网反爬严，放慢
         finally:
             b.close()
@@ -176,6 +184,8 @@ SOURCES = {"ggzy": (src_ggzy, "关键词"), "cmcc": (src_cmcc, "关键词"),
 
 # ---------------- 过滤 ----------------
 def keep(t):
+    if is_auction(t["title"], notice_body(t)):
+        return False
     text = t["title"] + " " + t["notice_type"]
     if any(w in text for w in CFG["排除公告类型词"]):
         return False
@@ -231,6 +241,42 @@ def notify(conn, since):
     subprocess.run(["osascript", "-e", f'display notification "{msg.replace(chr(34), "")}" with title "标讯雷达" sound name "Glass"'])
 
 
+def insert_tender(conn, t):
+    conn.execute("INSERT INTO tenders(id,source,title,url,region,notice_type,publish_time,deadline,buyer,kw,first_seen) "
+                 "VALUES(:id,:source,:title,:url,:region,:notice_type,:publish_time,:deadline,:buyer,:kw,:first_seen)", t)
+
+
+def insert_ggzy(conn, pending):
+    """在入库前筛掉仅正文可判别的拍卖。请求间不持有数据库写锁。"""
+    ensure_numbers(conn)
+    rows = pending.values()
+    if len(pending) > MAX_DETAILS:
+        # 落选的拍卖和超时的详情下轮还会出现，按 ID 接续，避免它们一直占满名额。
+        conn.execute("CREATE TABLE IF NOT EXISTS ggzy_screen_cursor(last_id TEXT)")
+        prev = conn.execute("SELECT last_id FROM ggzy_screen_cursor").fetchone()
+        after = prev[0] if prev else ""
+        ids = sorted(pending, key=lambda tid: (tid <= after, tid))[:MAX_DETAILS]
+        rows = [pending[tid] for tid in ids]
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO ggzy_screen_cursor(rowid, last_id) VALUES(1, ?)", (ids[-1],))
+        log("ggzy 超出详情限额，暂缓入库", len(pending) - MAX_DETAILS, "条")
+
+    new = 0
+    for t, detail in screened_details(rows, log):
+        t["buyer"] = t["buyer"] or detail["purchaser"]
+        t["deadline"] = t["deadline"] or detail["bid_deadline"]
+        try:
+            with conn:
+                insert_tender(conn, t)
+                if detail["project_number"]:
+                    conn.execute("INSERT OR IGNORE INTO ggzy_project_number VALUES(?, ?)",
+                                 (t["id"], detail["project_number"]))
+            new += 1
+        except sqlite3.Error as exc:
+            log("ggzy 入库失败", t["id"], exc)
+    return new
+
+
 def main():
     with open(os.path.join(BASE, "config.json"), encoding="utf-8") as config:
         CFG.update(json.load(config))
@@ -249,10 +295,10 @@ def main():
     start = now()
     days = CFG.get("回看天数", 3)
     total_new = 0
-    new_ggzy = []
     for key, (fn, kwkey) in SOURCES.items():
         if only and key not in only:
             continue
+        pending = {}
         fetched = new = 0
         err = ""
         try:
@@ -265,16 +311,21 @@ def main():
                     if t["kw"] not in (cur["kw"] or "").split(","):
                         conn.execute("UPDATE tenders SET kw=? WHERE id=?", ((cur["kw"] + "," + t["kw"]).strip(","), t["id"]))
                     continue
+                t.pop("body", None)
                 t["first_seen"] = start
-                conn.execute("INSERT INTO tenders(id,source,title,url,region,notice_type,publish_time,deadline,buyer,kw,first_seen) "
-                             "VALUES(:id,:source,:title,:url,:region,:notice_type,:publish_time,:deadline,:buyer,:kw,:first_seen)", t)
-                new += 1
                 if key == "ggzy" and "/html/b/" in t["url"]:
-                    new_ggzy.append(t)
-            conn.commit()
+                    # 同一标讯可能命中多个关键词。等详情排除拍卖后才写入、打分。
+                    candidate = pending.setdefault(t["id"], t)
+                    if t["kw"] not in candidate["kw"].split(","):
+                        candidate["kw"] += "," + t["kw"]
+                    continue
+                insert_tender(conn, t)
+                new += 1
         except Exception as e:
             err = str(e)[:300]
-            conn.commit()
+        conn.commit()
+        if pending:
+            new += insert_ggzy(conn, pending)
         conn.execute("INSERT INTO runs VALUES(?,?,?,?,?)", (start, key, fetched, new, err))
         conn.commit()
         total_new += new
@@ -282,13 +333,6 @@ def main():
     if "--no-score" not in sys.argv:
         log("AI 打分完成", score(conn), "条")
     notify(conn, start)
-    # 先完成打分和通知，详情网络请求不占用入库事务。
-    if new_ggzy:
-        try:
-            from bidcheck.ggzy import enrich
-            enrich(conn, new_ggzy, log)
-        except Exception as exc:
-            log("ggzy 详情补全跳过", exc)
     conn.close()
     lock.close()
     log("本轮结束，新增", total_new)
