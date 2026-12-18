@@ -9,10 +9,11 @@ from contextlib import closing
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 from bidcheck import call, init
-from bidcheck.http import allow_bid, handle
+from bidcheck.http import FrameProtection, allow_bid, handle
 
 
 class LocalHTTP(unittest.TestCase):
@@ -28,7 +29,9 @@ class LocalHTTP(unittest.TestCase):
             """)
         init(db)
 
-        class Handler(BaseHTTPRequestHandler):
+        start_process = self.start_process = Mock()
+
+        class Handler(FrameProtection, BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
@@ -48,7 +51,12 @@ class LocalHTTP(unittest.TestCase):
                 if handle(self, db):
                     return
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if self.path == "/api/bid" and allow_bid(self, db, data):
+
+                def start(con):
+                    con.execute("UPDATE tenders SET region='排队' WHERE id=?", (data["id"],))
+                    return start_process()
+
+                if self.path == "/api/bid" and allow_bid(self, db, data, start):
                     self.send(200, {"queued": True})
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -71,6 +79,8 @@ class LocalHTTP(unittest.TestCase):
                     data = json.dumps(data)
                 conn.request("POST", path, data, headers)
             response = conn.getresponse()
+            self.assertEqual(response.headers.get_all("X-Frame-Options"), ["DENY"])
+            self.assertEqual(response.headers.get_all("Content-Security-Policy"), ["frame-ancestors 'none'"])
             return response.status, response.read()
 
     def test_local_origin_and_fallback(self):
@@ -101,3 +111,59 @@ class LocalHTTP(unittest.TestCase):
         self.assertEqual(
             self.request("/api/audit/download", dict(order_id=oid, file_id=file_id)), (200, body)
         )
+
+    def test_loopback_hosts_and_exact_origins(self):
+        for name in ("127.0.0.1", "localhost", "[::1]"):
+            host = f"{name}:{self.port}"
+            with self.subTest(host=host):
+                for origin in ({}, {"Origin": "http://" + host}):
+                    self.assertEqual(self.request("/api/audit/index", {}, Host=host, **origin)[0], 200)
+        for host, origin in (
+            ("localhost", "127.0.0.1"), ("localhost.evil", "localhost.evil"),
+            ("127.0.0.1", "evil"), ("[::2]", "[::2]"), ("127.0.0.2", "127.0.0.2"),
+        ):
+            headers = dict(Host=f"{host}:{self.port}", Origin=f"http://{origin}:{self.port}")
+            self.assertEqual(self.request("/api/audit/index", {}, **headers)[0], 403)
+        for headers in ({"Host": "localhost:1"}, {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site"}):
+            self.assertEqual(self.request("/api/audit/index", {}, **headers)[0], 403)
+
+    def test_bid_validation_and_start_rollback(self):
+        data = dict(id="x", customer_id="甲")
+        self.assertEqual(self.request("/api/bid", data, Host="fake.invalid")[0], 403)
+        self.assertEqual(self.request("/api/bid", dict(id="x", customer_id=" "))[0], 400)
+        self.start_process.assert_not_called()
+        for error, status in ((ValueError(), 400), (OSError(), 500)):
+            self.start_process.side_effect = error
+            self.assertEqual(self.request("/api/bid", data)[0], status)
+            self.assertEqual(call(self.db, "index")["locks"], [])
+            self.assertEqual(call(self.db, "prefill", project_id="x")["region"], "福建")
+        self.start_process.side_effect = None
+        self.start_process.return_value = False
+        self.assertEqual(self.request("/api/bid", data)[0], 400)
+        self.assertFalse(call(self.db, "index")["locks"])
+        self.start_process.return_value = None
+        self.assertEqual(self.request("/api/bid", data)[0], 200)
+        self.assertEqual(len(call(self.db, "index")["locks"]), 1)
+        self.assertEqual(call(self.db, "prefill", project_id="x")["region"], "排队")
+
+    def test_frame_headers_page_json_errors_and_original_route(self):
+        for route, data, status in (
+            ("/api/audit/page", None, 200), ("/api/audit/index", {}, 200),
+            ("/api/audit/missing", None, 404), ("/api/bid", {}, 400), ("/api/list", None, 200),
+        ):
+            with self.subTest(route=route):
+                self.assertEqual(self.request(route, data)[0], status)
+
+    @patch("bidcheck.limits.MAX_UPLOAD", 3)
+    def test_configurable_upload_limit(self):
+        oid = call(self.db, "draft", project_id="x", customer_id="甲")["order_id"]
+        call(self.db, "check", order_id=oid)
+        call(self.db, "advance", order_id=oid, status="待付款")
+        call(self.db, "pay", order_id=oid, amount=499, method="现金")
+        params = dict(order_id=oid, category="投标文件", filename="原件.pdf")
+        route = "/api/audit/upload?" + urlencode(params)
+        self.assertEqual(json.loads(self.request("/api/audit/index", {})[1])["max_upload_bytes"], 3)
+        self.assertEqual(self.request(route, b"1234")[0], 400)
+        with self.assertRaisesRegex(ValueError, "3 字节"):
+            call(self.db, "upload", **params, body=b"1234")
+        self.assertEqual(json.loads(self.request(route, b"123")[1])["version"], 1)

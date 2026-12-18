@@ -10,16 +10,30 @@ from .storage import now
 
 # 套餐 -> 页数、复查次数、初审工作日
 PLANS = {199: (80, 0, 1), 499: (200, 1, 1), 999: (400, 2, 2)}
-FLOW = "草稿 独家冲突检查 检查通过 待付款 待资料 待初审 AI处理中 人工审核中 双人复核中 已交付 待客户整改 复查中 已完成 按约删除资料".split()
+FLOW = "草稿 独家冲突检查 检查通过 待付款 待资料 待初审 AI处理中 人工审核中 单人两遍复核中 已交付 待客户整改 复查中 已完成 按约删除资料".split()
+
+
+def review_time():
+    return datetime.now().astimezone()
 
 
 class Conflict(ValueError):
     pass
 
 
+def fold_separators(value):
+    # 统一 Unicode 破折号以及常见点号、斜杠和连接符，保留其他符号的语义。
+    return "".join(
+        "-" if unicodedata.category(c) in ("Pd", "Pc") or c in r".·•。/\⁄∕−" else c
+        for c in value
+    )
+
+
 def normalize(value):
-    s = unicodedata.normalize("NFKC", value).casefold()
-    return re.sub(r"[\s()\[\]【】〔〕{}「」]", "", s)
+    s = fold_separators(unicodedata.normalize("NFKC", value)).casefold()
+    s = re.sub(r"[\s()\[\]【】〔〕{}「」]", "", s)
+    # 数字段之间保留一个边界，避免 001-1 与 0011 相撞。
+    return re.sub(r"(?<!\d)-|-(?!\d)", "", re.sub("-+", "-", s))
 
 
 def project_key(project_number, purchaser, title):
@@ -32,16 +46,31 @@ def project_key(project_number, purchaser, title):
     return f"name:{len(buyer)}:{buyer}{name}"
 
 
+def canonical_key(key):
+    """旧锁已保存标准化后的采购人长度，按原边界拆开再应用新规则。"""
+    if key.startswith("no:"):
+        return "no:" + normalize(key[3:])
+    _, size, value = key.split(":", 2)
+    return project_key("", value[:int(size)], value[int(size):])
+
+
 def parse_number(text):
-    text = unicodedata.normalize("NFKC", text)
+    original = unicodedata.normalize("NFKC", text)
+    text = fold_separators(original)
     m = re.search(
-        r"(?:项目|采购|招标|公告)(?:编号|号)\s*[:：]?\s*([A-Za-z0-9\[\]【】()〔〕_./-]*\d[A-Za-z0-9_./-]*)",
+        r"(?:项目|采购|招标|公告)(?:编号|号)\s*[:：]?\s*([A-Za-z0-9\[\]【】()〔〕-]*\d[A-Za-z0-9-]*)",
         text,
     )
     if not m:
         # 仅接受明确带字母前缀及数字段的独立编号，日期和金额不作编号。
-        m = re.search(r"(?<![A-Za-z0-9])([A-Za-z]{2,12}-[0-9]{3,}(?:-[A-Za-z0-9]+)*)", text)
-    return m[1].rstrip(".") if m else ""
+        m = re.search(
+            r"(?<![A-Za-z0-9])([A-Za-z]{2,12}-?[0-9]{3,}(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9])", text
+        )
+    if not m:
+        return ""
+    # 分隔符折叠仅用于定位，预填和报告仍保留原编号的分隔符。
+    start = m.start(1)
+    return original[start : start + len(m[1].rstrip("-"))]
 
 
 def due(start, days):
@@ -126,12 +155,11 @@ class Orders:
     def acquire(self, project, service):
         key = project_key(project["project_number"], project["purchaser"], project["title"])
         # 同一标讯手补编号时，仍与按采购人和标题锁定的写标服务互斥。
-        if self.rows(
-            """SELECT 1 FROM project_exclusivity
-                        WHERE (project_key=? OR project_id=?) AND released_at IS NULL""",
-            key,
-            project["project_id"],
-        ):
+        # 旧版有效锁可能有多个不同的旧键映射到同一新键，逐一核对，保留各自释放记录。
+        active = self.db.execute(
+            "SELECT project_key, project_id FROM project_exclusivity WHERE released_at IS NULL"
+        )
+        if any(pid == str(project["project_id"]) or canonical_key(old) == key for old, pid in active):
             raise Conflict("项目已被锁定，请人工核对独家记录")
         lock = {k: project[k] for k in ("project_id", "project_number", "purchaser", "customer_id")}
         lock.update(
@@ -146,13 +174,18 @@ class Orders:
         self.log("独家锁定", None, lock)
         return lock
 
-    def bid(self, project_id, customer_id, project_number=None):
+    def bid(self, project_id, customer_id, project_number=None, start=None):
         project = self.prefill(project_id)
         if not customer_id.strip():
             raise ValueError("需先登记实际投标客户")
         if project_number:
             project["project_number"] = project_number
-        return self.acquire(dict(**project, customer_id=customer_id), "写标书")
+        lock = self.acquire(dict(**project, customer_id=customer_id), "写标书")
+        if start is not None:
+            # 回调与独家锁共用 call 的事务。启动失败由 call 统一回滚。
+            if start(self.db) is False:
+                raise ValueError("写标校验未通过")
+        return lock
 
     def release(self, lock_id, reason):
         if not reason.strip():
@@ -172,7 +205,8 @@ class Orders:
 
     def check(self):
         self.require("草稿")
-        self.update(status="独家冲突检查")
+        key = project_key(self.order["project_number"], self.order["purchaser"], self.order["title"])
+        self.update(status="独家冲突检查", project_key=key)
         try:
             self.acquire(self.order, "体检")
         except Conflict:
@@ -200,8 +234,8 @@ class Orders:
             "待资料": "待初审",
             "待初审": "AI处理中",
             "AI处理中": "人工审核中",
-            "人工审核中": "双人复核中",
-            "双人复核中": "已交付",
+            "人工审核中": "单人两遍复核中",
+            "单人两遍复核中": "已交付",
             "已交付": "待客户整改",
             "待客户整改": "复查中",
             "复查中": "已完成",
@@ -225,10 +259,11 @@ class Orders:
             if "requirements" not in self.analysis():
                 self.extract()
             changes["reviewer_id"] = self.actor
-        elif status == "双人复核中":
-            changes["checker_id"] = self.actor
+        elif status == "单人两遍复核中":
+            self.check_release()
+            changes["first_review_at"] = review_time().isoformat()
         elif status == "已交付":
-            if not self.order["formal_file_id"]:
+            if not self.order["second_review_at"] or not self.order["formal_file_id"]:
                 raise ValueError("请先人工复核并生成正式报告")
             self.read(self.file(self.order["formal_file_id"]))
             changes["delivered_at"] = now()
@@ -244,6 +279,17 @@ class Orders:
                     raise ValueError("还有复查额度，请登记放弃原因或继续复查")
                 self.log("放弃剩余复查", None, waiver)
         self.update(status=status, **changes)
+        return self.order
+
+    def second_review(self):
+        self.require("单人两遍复核中")
+        if self.order["second_review_at"]:
+            raise ValueError("已确认第二遍复核")
+        stamp = review_time()
+        if stamp - datetime.fromisoformat(self.order["first_review_at"]) < timedelta(seconds=60):
+            raise ValueError("首次审核后请至少间隔 60 秒再确认第二遍复核")
+        self.check_release()
+        self.update(checker_id=self.actor, second_review_at=stamp.isoformat())
         return self.order
 
     def quota(self):

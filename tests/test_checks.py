@@ -2,6 +2,7 @@ import unittest
 import zlib
 from decimal import Decimal
 from io import BytesIO
+from unittest.mock import patch
 
 from docx import Document
 
@@ -116,3 +117,30 @@ endstream endobj
     def test_unreadable_pdf(self):
         with self.assertRaises(ValueError):
             read_document("加密.pdf", b"%PDF /Encrypt")
+
+    def test_pdf_budget_counts_cmap_and_pages_per_file(self):
+        mapping = b"1 beginbfchar <01> <8D44> endbfchar"
+        content = b"BT /F1 12 Tf <01> Tj ET"
+        data = (
+            b"""%PDF-1.4
+1 0 obj <</Type/Catalog /Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages /Kids [3 0 R 4 0 R] /Resources <</Font <</F1 5 0 R>>>>>> endobj
+3 0 obj <</Type/Page /Contents 6 0 R>> endobj
+4 0 obj <</Type/Page /Contents 7 0 R>> endobj
+5 0 obj <</ToUnicode 8 0 R>> endobj
+6 0 obj <</Filter/FlateDecode>> stream
+"""
+            + zlib.compress(content)
+            + b"\nendstream endobj\n7 0 obj <<>> stream\n"
+            + content
+            + b"endstream endobj\n8 0 obj <</Filter/FlateDecode>> stream\n"
+            + zlib.compress(mapping)
+            + b"\nendstream endobj"
+        )
+        total = len(mapping) + 2 * len(content)
+        with patch("bidcheck.limits.MAX_PDF", total):
+            for name in ("招标.pdf", "附件.pdf"):
+                self.assertEqual(read_document(name, data)[0], ["资", "资"])
+        with patch("bidcheck.limits.MAX_PDF", total - 1):
+            with self.assertRaisesRegex(ValueError, "解压超限"):
+                read_document("超限.pdf", data)

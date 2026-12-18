@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS audit_order (
     page_count INTEGER, bid_version TEXT,
     bid_deadline TEXT, delivery_deadline TEXT, delivered_at TEXT,
     review_quota INTEGER NOT NULL, review_used INTEGER NOT NULL DEFAULT 0,
+    first_review_at TEXT, second_review_at TEXT,
     reviewer_id TEXT, checker_id TEXT, status TEXT NOT NULL,
     created_at TEXT NOT NULL, delete_after TEXT, formal_file_id INTEGER,
     CHECK(review_used BETWEEN 0 AND review_quota)

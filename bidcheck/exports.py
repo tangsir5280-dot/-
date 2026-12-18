@@ -92,7 +92,8 @@ def workbook(order, findings, price):
                 L=level,
                 N=join("source_reference"),
                 O=join("issue"),
-                P="已人工确认" if confirmed else "待复核",
+                P=("已完成两遍复核" if order["second_review_at"] else "已人工确认")
+                if confirmed else "待复核",
             ),
         )
     sheet = book["报价复算"]
@@ -130,7 +131,11 @@ def report(order, files, findings, price, reviews, formal):
     line(f"{order['title']}　｜　{label}")
     line(f"{order['customer_id']}　{order['order_id']}　{now()[:10]}")
     line(
-        f"套餐 {order['plan']} 元　审核版本 {order['bid_version'] or '待核'}　审核人 {order['reviewer_id'] or '待定'}　复核 {order['checker_id'] or '待定'}"
+        f"套餐 {order['plan']} 元　审核版本 {order['bid_version'] or '待核'}　审核人 {order['reviewer_id'] or '待定'}"
+    )
+    line(
+        f"单人两遍复核　首次确认 {order['first_review_at'] or '待确认'}　"
+        f"第二遍确认 {order['second_review_at'] or '待确认'}"
     )
     line(NOTICE)
     doc.heading(d, "01　项目概况")
@@ -232,8 +237,24 @@ def report(order, files, findings, price, reviews, formal):
 
 
 class Exports:
+    def check_release(self, data=None):
+        data = data or self.detail()
+        if not data["snapshot"]["scope"]["sources"]:
+            raise ValueError("请重新提取并核对最新招标文件")
+        if any(
+            (f["risk_level"] == "红" or f["mandatory"] or f["rule_id"] == "008")
+            and not f["human_confirmed"]
+            for f in data["findings"]
+        ):
+            raise ValueError("红色、强制问题或规则 008 待人工确认")
+        if any(
+            r["mandatory"] and r["human_review_status"] != "CONFIRMED"
+            for r in data["snapshot"]["requirements"]
+        ):
+            raise ValueError("强制条款待人工确认")
+
     def export(self, kind):
-        self.require("AI处理中", "人工审核中", "双人复核中", "已交付", "待客户整改", "复查中", "已完成")
+        self.require("AI处理中", "人工审核中", "单人两遍复核中", "已交付", "待客户整改", "复查中", "已完成")
         data = self.detail()
         price = data["snapshot"]["price_checks"]
         findings = data["findings"]
@@ -243,19 +264,10 @@ class Exports:
         elif kind in ("draft", "formal"):
             formal = kind == "formal"
             if formal:
-                self.require("双人复核中", "复查中", "已完成")
-                if not data["snapshot"]["scope"]["sources"]:
-                    raise ValueError("请重新提取并核对最新招标文件")
-                if any(
-                    (f["risk_level"] == "红" or f["mandatory"]) and not f["human_confirmed"]
-                    for f in findings
-                ):
-                    raise ValueError("红色或强制问题待人工确认")
-                if any(
-                    r["mandatory"] and r["human_review_status"] != "CONFIRMED"
-                    for r in data["snapshot"]["requirements"]
-                ):
-                    raise ValueError("强制条款待人工确认")
+                self.check_release(data)
+                self.require("单人两遍复核中", "复查中", "已完成")
+                if not self.order["second_review_at"]:
+                    raise ValueError("请单独确认第二遍复核")
             body = report(self.order, data["files"], findings, price, data["reviews"], formal)
             name = "投标体检报告" + ("正式版" if formal else "草稿") + ".docx"
         else:

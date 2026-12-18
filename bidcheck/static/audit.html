@@ -363,6 +363,15 @@
         if (s === "待付款")
           return `<form id="pay" class="row">${input("amount", "实付金额（元）", o.plan, "required")}${input("method", "线下收款方式", "", "required")}${input("paid_at", "收款时间（默认现在）", "", 'type="datetime-local"')}${submit("登记收款")}</form>`
         if (s === "已完成") return btn("purge", "按约删除资料", "", "danger")
+        if (s === "人工审核中")
+          return btn("advance", "确认首次审核，开始第二遍复核", "单人两遍复核中", "primary")
+        if (s === "单人两遍复核中") {
+          const first = new Date(o.first_review_at)
+          if (!o.second_review_at)
+            return `<p class="notice">审核人 ${esc(o.reviewer_id)} 已于 ${first.toLocaleString()} 完成首次审核。请对照原件复核，至少间隔 60 秒再独立确认。修改审核内容须重新完成两遍确认。</p>
+              ${btn("second_review", "确认完成第二遍复核", "", "primary")}`
+          if (!o.formal_file_id) return "<p>两遍复核已完成。请生成并核对正式版。</p>"
+        }
         const next = index.flow[index.flow.indexOf(s) + 1]
         return next
           ? btn("advance", s === "待资料" ? "确认收齐资料，开始计时" : "进入" + next, next, "primary")
@@ -372,10 +381,10 @@
         const rect = ["待客户整改", "复查中"].includes(o.status)
         return `<section><h2>订单资料</h2>
   ${
-    ["待资料", "待初审", "AI处理中", "人工审核中", "双人复核中", "待客户整改", "复查中"].includes(o.status)
-      ? `<form id="upload" class="row"><select name="category">${(rect ? ["整改版"] : ["招标文件", "投标文件", ...(["人工审核中", "双人复核中"].includes(o.status) ? ["报告"] : [])]).map((c) => "<option>" + c + "</option>").join("")}</select>
+    ["待资料", "待初审", "AI处理中", "人工审核中", "单人两遍复核中", "待客户整改", "复查中"].includes(o.status)
+      ? `<form id="upload" class="row"><select name="category">${(rect ? ["整改版"] : ["招标文件", "投标文件", ...(["人工审核中", "单人两遍复核中"].includes(o.status) ? ["报告"] : [])]).map((c) => "<option>" + c + "</option>").join("")}</select>
   <input type="file" name="file" required>${submit("上传新版本")}</form>
-  <p>每份限 32 MiB。更换原始文件会重置条款和问题确认，更换投标文件还会清除报价结果，请重新检查。</p>`
+  <p>每份限 ${index.max_upload_bytes.toLocaleString()} 字节。更换原始文件会重置条款和问题确认，更换投标文件还会清除报价结果，请重新检查。</p>`
       : ""
   }
   ${
@@ -439,7 +448,7 @@
         await load()
         detail = await api("detail", { order_id: id })
         const { order: o, files: list, reviews, findings, snapshot: snap } = detail
-        const editing = ["人工审核中", "双人复核中", "AI处理中"].includes(o.status)
+        const editing = ["人工审核中", "单人两遍复核中", "AI处理中"].includes(o.status)
         view.innerHTML = `<section><div class="bar"><span class="tag">${esc(o.status)}</span><small>订单 ${id.slice(0, 8)}</small></div>
   <h1>${esc(o.title)}</h1><p>${esc(o.project_number || "无编号")}　${esc(o.purchaser)}　采购包 ${esc(o.package_id || "—")}</p>
   <div class="grid"><div>委托方　${esc(o.customer_id)}</div><div>套餐　${o.plan} 元 · ${o.page_count} 页</div>
@@ -461,9 +470,9 @@
   ${
     editing || ["已交付", "待客户整改", "复查中", "已完成"].includes(o.status)
       ? `<section><h2>报告与交付</h2>
-  <p>正式版须人工复核红色问题与强制项。检查表含内部台账，仅供内部使用。</p>
+  <p>正式版须完成单人两遍复核。红色问题、强制项和规则 008 都须人工确认。检查表含内部台账，仅供内部使用。</p>
   <div class="row">${btn("export", "内部检查表", "xlsx")}${btn("export", "报告草稿", "draft")}
-  ${["双人复核中", "复查中", "已完成"].includes(o.status) ? btn("export", "生成正式版", "formal", "primary") : ""}</div></section>`
+  ${o.second_review_at && ["单人两遍复核中", "复查中", "已完成"].includes(o.status) ? btn("export", "生成正式版", "formal", "primary") : ""}</div></section>`
       : ""
   }`
       }
@@ -543,6 +552,7 @@
               await api(a, { ...data, file_id: v }),
               detail.files.find((f) => f.file_id == v).filename,
             )
+          if (a === "second_review" && !confirm("已再次对照原件核实条款、风险及金额？")) return
           if (a === "advance") {
             data.status = v
             if (v === "已完成" && detail.order.review_used < detail.order.review_quota) {

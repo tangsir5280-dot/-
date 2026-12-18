@@ -1,14 +1,18 @@
 import hashlib
 import json
 import sqlite3
+import stat
 import tempfile
 import threading
 import unittest
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from docx import Document
 from openpyxl import load_workbook
@@ -74,9 +78,15 @@ class Workflow(unittest.TestCase):
         self.upload()
         self.advance("待初审", "AI处理中", "人工审核中")
 
+    def two_passes(self):
+        first = datetime.now().astimezone()
+        with patch("bidcheck.orders.review_time", side_effect=[first, first + timedelta(seconds=60)]):
+            self.advance("单人两遍复核中")
+            self.op("second_review")
+
     def deliver(self, plan=499):
         self.auditing("签章要求", plan=plan, delete_after="2020-01-01T00:00")
-        self.advance("双人复核中")
+        self.two_passes()
         self.op("export", kind="formal")
         self.advance("已交付", "待客户整改", "复查中")
 
@@ -178,12 +188,14 @@ class Workflow(unittest.TestCase):
         self.auditing("资格材料")
         issue = self.op("finding", rule_id="038", risk_level="红", issue="限价", bid_reference="B4")
         fid = issue["finding_id"]
-        self.advance("双人复核中")
+        with self.assertRaisesRegex(ValueError, "红色"):
+            self.advance("单人两遍复核中")
         draft = self.op("export", kind="draft")
         self.assertIn("草稿", draft["filename"])
         with self.assertRaisesRegex(ValueError, "红色"):
             self.op("export", kind="formal")
         self.op("confirm", finding_id=fid)
+        self.two_passes()
         formal = self.op("export", kind="formal")
         doc = Document(BytesIO(self.download(formal)))
         self.assertIn("不承诺中标", "".join(p.text for p in doc.paragraphs))
@@ -215,7 +227,6 @@ class Workflow(unittest.TestCase):
         self.assertEqual(score["type"], "scoring")
         self.assertEqual(submit["type"], "submission")
         self.assertFalse(data["release"]["approved"])
-        self.advance("双人复核中")
         with self.assertRaisesRegex(ValueError, "强制条款"):
             self.op("export", kind="formal")
         checked = self.op("requirement", requirement_id=qual["id"], commitment_covers=True)
@@ -298,7 +309,7 @@ class Workflow(unittest.TestCase):
 
     def test_replacement_blocks_delivery_and_requires_new_extraction(self):
         self.auditing("签章")
-        self.advance("双人复核中")
+        self.two_passes()
         self.op("export", kind="formal")
         self.upload("招标文件", word("★ 厚度5毫米"))
         with self.assertRaises(ValueError):
@@ -340,6 +351,142 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(data["requirements"]), 1)
         self.assertEqual(data["summary"]["gray"], 1)
         self.op("requirement", requirement_id=data["requirements"][0]["id"])
-        self.advance("双人复核中")
         with self.assertRaisesRegex(ValueError, "强制问题"):
+            self.op("export", kind="formal")
+
+    def test_project_key_separators_and_numeric_boundaries(self):
+        key = bidcheck.project_key
+        for separator in ("", "-", "_", "—", "–", "―", "‐", "－", "‑", ".", "/", "·", "\\", "／"):
+            with self.subTest(separator=separator):
+                number = "ＦＪ" + separator + "００１"
+                self.assertEqual(key(number, "", ""), key("FJ001", "", ""))
+                self.assertEqual(key("", "甲" + separator + "乙", number), key("", "甲乙", "fj001"))
+                parsed = self.call("prefill", project_id="b", announcement="项目编号：" + number)
+                self.assertEqual(key(parsed["project_number"], "", ""), key("FJ001", "", ""))
+        parsed = self.call("prefill", project_id="b", announcement="项目编号：FJ_001/1")
+        self.assertEqual(parsed["project_number"], "FJ_001/1")
+        self.assertNotEqual(key("FJ-0011", "", ""), key("FJ-001-1", "", ""))
+        self.assertEqual(key("FJ-001-1", "", ""), key("FJ001/1", "", ""))
+        self.assertNotEqual(key("FJ01", "", ""), key("FJ001", "", ""))
+        self.call("bid", project_id="a", customer_id="甲")
+        self.oid = self.draft("b", "乙", project_number="ＦＪ＿００１")
+        self.assertEqual(self.op("check")["status"], "冲突拒单")
+
+    def test_legacy_lock_keys_still_conflict(self):
+        self.call("bid", project_id="a", customer_id="甲")
+        for old, fields in [
+            ("no:fj-001", dict(project_number="FJ001")),
+            ("name:3:甲_乙项/目", dict(project_number="", purchaser="甲乙", title="项目")),
+        ]:
+            with closing(sqlite3.connect(self.db)) as con:
+                con.execute("UPDATE project_exclusivity SET project_key=?", (old,))
+                con.commit()
+            self.oid = self.draft("b", "乙", **fields)
+            self.assertEqual(self.op("check")["status"], "冲突拒单")
+
+    def test_gray_008_requires_confirmation(self):
+        self.auditing("目录")
+        finding, = self.op("detail")["findings"]
+        self.assertEqual((finding["rule_id"], finding["mandatory"]), ("008", 0))
+        fid = finding["finding_id"]
+        with self.assertRaisesRegex(ValueError, "008"):
+            self.op("export", kind="formal")
+        with self.assertRaisesRegex(ValueError, "008"):
+            self.advance("单人两遍复核中")
+        with self.assertRaisesRegex(ValueError, "008"):
+            self.op("delete_finding", finding_id=fid)
+        with self.assertRaisesRegex(ValueError, "008"):
+            self.op("finding", finding_id=fid, rule_id="001")
+        self.op("confirm", finding_id=fid)
+        self.two_passes()
+        self.assertIn("正式版", self.op("export", kind="formal")["filename"])
+
+    def test_reject_windows_junction_and_file_reparse_point(self):
+        self.paid()
+        file = self.upload()
+        path, = self.root.rglob("*.bin")
+        original = Path.lstat
+        for unsafe in (self.root / "audit", path.parent.parent, path.parent, path):
+            def lstat(target):
+                info = original(target)
+                if target == unsafe:
+                    return SimpleNamespace(st_mode=info.st_mode,
+                                           st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                return info
+
+            with self.subTest(path=unsafe), patch.object(Path, "lstat", lstat):
+                with self.assertRaisesRegex(ValueError, "重解析点"):
+                    self.download(file)
+                if unsafe != path:
+                    with self.assertRaisesRegex(ValueError, "重解析点"):
+                        self.upload()
+        self.assertEqual(self.download(file), b"bid")
+
+    def test_second_review_same_actor_and_time_boundary(self):
+        self.auditing("签章")
+        with self.assertRaises(ValueError):
+            self.op("second_review")
+        first = datetime.now().astimezone()
+        with patch("bidcheck.orders.review_time", return_value=first):
+            self.advance("单人两遍复核中")
+        with self.assertRaisesRegex(ValueError, "第二遍"):
+            self.op("export", kind="formal")
+        with patch("bidcheck.orders.review_time", return_value=first + timedelta(seconds=59)):
+            with self.assertRaisesRegex(ValueError, "60 秒"):
+                self.op("second_review")
+        with patch("bidcheck.orders.review_time", return_value=first + timedelta(seconds=60)):
+            with self.assertRaisesRegex(ValueError, "首次审核人"):
+                bidcheck.call(self.db, "second_review", order_id=self.oid, actor="其他人")
+            order = self.op("second_review")
+            self.assertEqual(order["checker_id"], order["reviewer_id"])
+            self.assertEqual(order["first_review_at"], first.isoformat())
+            self.assertEqual(order["second_review_at"], (first + timedelta(seconds=60)).isoformat())
+            with self.assertRaisesRegex(ValueError, "已确认"):
+                self.op("second_review")
+        doc = Document(BytesIO(self.download(self.op("export", kind="formal"))))
+        text = "".join(p.text for p in doc.paragraphs)
+        self.assertIn("单人两遍复核", text)
+        self.assertIn(order["second_review_at"], text)
+        self.op("finding", rule_id="038", risk_level="橙", issue="核对")
+        changed = self.op("detail")["order"]
+        self.assertEqual(changed["status"], "人工审核中")
+        for field in ("checker_id", "first_review_at", "second_review_at", "formal_file_id"):
+            self.assertIsNone(changed[field])
+        with self.assertRaises(ValueError):
+            self.op("export", kind="formal")
+
+    def test_old_pending_review_requires_new_confirmations(self):
+        self.auditing("签章")
+        with closing(sqlite3.connect(self.db)) as con:
+            con.executescript("""
+                ALTER TABLE audit_order DROP COLUMN first_review_at;
+                ALTER TABLE audit_order DROP COLUMN second_review_at;
+                UPDATE audit_order SET status='旧版复核中', checker_id='甲', formal_file_id=1;
+            """)
+        bidcheck.init(self.db)
+        order = self.op("detail")["order"]
+        self.assertEqual(order["status"], "人工审核中")
+        self.assertIsNone(order["formal_file_id"])
+        self.assertIsNone(order["checker_id"])
+        self.two_passes()
+        bidcheck.init(self.db)
+        self.assertIn("正式版", self.op("export", kind="formal")["filename"])
+
+    @patch("bidcheck.limits.MAX_PDF", 40)
+    def test_pdf_limit_creates_unreadable_008(self):
+        self.paid()
+        data = b"""%PDF-1.4
+1 0 obj <</Type/Catalog /Pages 2 0 R>> endobj
+2 0 obj <</Type/Page /Contents [3 0 R 3 0 R]>> endobj
+3 0 obj <</Filter/FlateDecode>> stream
+""" + zlib.compress(b"BT (123456789012345) Tj ET") + b"\nendstream endobj"
+        self.upload("招标文件", data, "公告.pdf")
+        self.upload()
+        self.advance("待初审", "AI处理中", "人工审核中")
+        snapshot = self.op("snapshot")
+        self.assertFalse(snapshot["scope"]["sources"][0]["readable"])
+        finding, = snapshot["findings"]
+        self.assertEqual((finding["rule_id"], finding["risk"]), ("008", "GRAY"))
+        self.assertIn("不可读，需人工核对", finding["title"])
+        with self.assertRaisesRegex(ValueError, "008"):
             self.op("export", kind="formal")

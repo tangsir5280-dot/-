@@ -3,22 +3,34 @@
 import json
 import sqlite3
 from pathlib import Path
+from subprocess import SubprocessError
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import SCOPED, Conflict, call
-from .storage import MAX_FILE
+from . import SCOPED, Conflict, call, limits
 
 PREFIX = "/api/audit/"
 PAGE = Path(__file__).with_name("static") / "audit.html"
 
 
+class FrameProtection:
+    """放在 BaseHTTPRequestHandler 之前，统一覆盖页面、下载、原路由和错误。"""
+
+    def end_headers(self):
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        super().end_headers()
+
+
 def local(handler):
-    host = handler.headers.get("Host")
-    expected = f"127.0.0.1:{handler.server.server_port}"
+    headers = handler.headers
+    hosts = headers.get_all("Host", [])
+    origins = headers.get_all("Origin", [])
+    port = handler.server.server_port
     return (
-        host == expected
-        and handler.headers.get("Origin", "http://" + expected) == "http://" + expected
-        and (handler.headers.get("Sec-Fetch-Site") not in ("cross-site", "same-site"))
+        len(hosts) == 1
+        and hosts[0].lower() in {f"{name}:{port}" for name in ("127.0.0.1", "localhost", "[::1]")}
+        and (not origins or [o.lower() for o in origins] == ["http://" + hosts[0].lower()])
+        and headers.get("Sec-Fetch-Site") not in ("cross-site", "same-site")
     )
 
 
@@ -43,7 +55,7 @@ def handle(handler, db):
         else:
             length = int(handler.headers.get("Content-Length", 0))
             upload = action == "upload"
-            if not 0 < length <= (MAX_FILE if upload else 2 * 1024**2):
+            if not 0 < length <= (limits.MAX_UPLOAD if upload else 2 * 1024**2):
                 raise ValueError("请求大小无效")
             if handler.headers.get_content_type() != (
                 "application/octet-stream" if upload else "application/json"
@@ -82,15 +94,19 @@ def handle(handler, db):
     return True
 
 
-def allow_bid(handler, db, data):
-    """写标书入口在排队前调用。锁定失败时已向客户端返回错误。"""
+def allow_bid(handler, db, data, start):
+    """start(con) 在锁事务内更新标讯并启动子进程，失败须抛出异常。"""
     if not local(handler):
         handler.send(403, {"err": "仅限本机同源操作"})
+        return False
+    if not callable(start):
+        handler.send(500, {"err": "缺少写标启动操作"})
         return False
     try:
         call(
             db,
             "bid",
+            start=start,
             project_id=data["id"],
             customer_id=data.get("customer_id", ""),
             project_number=data.get("project_number"),
@@ -101,6 +117,6 @@ def allow_bid(handler, db, data):
         handler.send(409, {"err": str(exc)})
     except (KeyError, ValueError, TypeError, AttributeError):
         handler.send(400, {"err": "请核对标讯、实际投标客户和项目编号"})
-    except sqlite3.Error:
-        handler.send(500, {"err": "独家锁登记失败，未排队"})
+    except (OSError, sqlite3.Error, SubprocessError, RuntimeError):
+        handler.send(500, {"err": "写标启动或登记失败，请核对本机进程和数据库"})
     return False

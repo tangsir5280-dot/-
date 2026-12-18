@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from . import limits
 from .checks import RULES, Checks
 from .exports import Exports
 from .orders import FLOW, PLANS, Conflict, Orders, project_key
@@ -19,6 +20,7 @@ SCOPED = {
     "advance",
     "pay",
     "review",
+    "second_review",
     "download",
     "upload",
     "purge",
@@ -37,6 +39,14 @@ SCOPED = {
 def init(db):
     with closing(sqlite3.connect(db, timeout=30)) as con:
         con.executescript(Path(__file__).with_name("schema.sql").read_text("utf8"))
+        con.execute("BEGIN IMMEDIATE")
+        if "first_review_at" not in {r[1] for r in con.execute("PRAGMA table_info(audit_order)")}:
+            con.execute("ALTER TABLE audit_order ADD COLUMN first_review_at TEXT")
+            con.execute("ALTER TABLE audit_order ADD COLUMN second_review_at TEXT")
+            # 旧版待复核订单没有独立确认记录，退回初审，保留历史归档。
+            con.execute("""UPDATE audit_order SET status='人工审核中', checker_id=NULL,
+                           formal_file_id=NULL WHERE status LIKE '%复核中'""")
+        con.commit()
 
 
 def call(db, action, *, actor="审核人", order_id=None, **params):
@@ -117,6 +127,8 @@ class Session(Orders, Files, Checks, Exports):
         status = self.order["status"]
         if status not in states:
             raise ValueError("当前状态不允许此操作：" + status)
+        if status in ("人工审核中", "单人两遍复核中") and self.actor != self.order["reviewer_id"]:
+            raise ValueError("请由首次审核人完成单人两遍复核")
         if status not in ("草稿", "已完成") and not self.rows(
             "SELECT 1 FROM project_exclusivity WHERE order_id=? AND released_at IS NULL", self.oid
         ):
@@ -128,6 +140,7 @@ class Session(Orders, Files, Checks, Exports):
             locks=self.rows("SELECT * FROM project_exclusivity WHERE released_at IS NULL"),
             rules=list(RULES.values()),
             flow=FLOW,
+            max_upload_bytes=limits.MAX_UPLOAD,
             plans=PLANS,
         )
 

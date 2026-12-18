@@ -22,11 +22,14 @@ class Checks:
         return extract.snapshot(self.order, self.analysis(), self.findings())
 
     def invalidate(self):
-        if self.order["formal_file_id"]:
-            self.update(formal_file_id=None)
+        if self.order["status"] == "单人两遍复核中":
+            self.update(
+                status="人工审核中", first_review_at=None, second_review_at=None,
+                checker_id=None, formal_file_id=None,
+            )
 
     def editing(self):
-        self.require("AI处理中", "人工审核中", "双人复核中")
+        self.require("AI处理中", "人工审核中", "单人两遍复核中")
         self.invalidate()
 
     def clear_analysis(self, kind):
@@ -79,7 +82,7 @@ class Checks:
                 self.add(
                     "008",
                     "灰",
-                    "文件无法提取，请人工检查全部强制条款",
+                    "文件不可读，需人工核对原件及全部强制条款",
                     source_reference=name,
                     origin="requirements",
                     mandatory=True,
@@ -168,7 +171,7 @@ class Checks:
         return item
 
     def price_sheet(self, file_id, upper=""):
-        self.require("AI处理中", "人工审核中", "双人复核中")
+        self.require("AI处理中", "人工审核中", "单人两遍复核中")
         f = self.file(file_id)
         if f["category"] != "投标文件" or not f["filename"].lower().endswith(".xlsx"):
             raise ValueError("仅支持本单投标文件中的工具包 xlsx")
@@ -245,6 +248,12 @@ class Checks:
         if finding_id is None:
             return self.add(**fields)
         old = self.get_finding(finding_id)
+        if (
+            old["rule_id"] == "008"
+            and fields.get("rule_id", "008") != "008"
+            and not old["human_confirmed"]
+        ):
+            raise ValueError("修改规则前请先人工确认 008")
         f = {**old, **fields}
         if (
             f["rule_id"] not in RULES
@@ -269,7 +278,7 @@ class Checks:
                 self.change_finding(f, human_confirmed=0, confirmed_by=None)
 
     def confirm(self, finding_id):
-        self.require("人工审核中", "双人复核中")
+        self.require("人工审核中", "单人两遍复核中")
         self.invalidate()
         old = self.get_finding(finding_id)
         self.change_finding(old, human_confirmed=1, confirmed_by=self.actor)
@@ -283,4 +292,7 @@ class Checks:
 
     def delete_finding(self, finding_id):
         self.editing()
+        old = self.get_finding(finding_id)
+        if old["rule_id"] == "008" and not old["human_confirmed"]:
+            raise ValueError("删除前请先人工确认 008")
         return self.remove(finding_id)

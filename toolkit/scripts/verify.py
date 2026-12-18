@@ -51,7 +51,7 @@ def examples(tmp):
         p[f"B{i}"], p[f"E{i}"], p[f"F{i}"] = "示范", 12, amount
     p["G9"], p["J9"] = 120001, 9999
     w.save(tmp / "示范差额.xlsx")
-    s["P6"] = "已双人复核"
+    s["P6"] = "已完成两遍复核"
     p["B4"], p["F308"] = 301000, 8000
     w.save(tmp / "示范超限.xlsx")
     p["B4"], p["F308"] = 300000, None
