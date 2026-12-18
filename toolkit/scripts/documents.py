@@ -6,7 +6,10 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-from plan import OUT, ARTICLES, BANNED, CONSENT, MATERIALS, PRICES, rows
+if __package__:
+    from .plan import OUT, ARTICLES, BANNED, CONSENT, MATERIALS, PRICES, rows
+else:
+    from plan import OUT, ARTICLES, BANNED, CONSENT, MATERIALS, PRICES, rows
 
 NAVY, TEAL = "213F5D", "006B65"
 TINT = {"红": "FADADB", "橙": "FFE3C4", "黄": "FFF0B8", "灰": "DEE6EC"}

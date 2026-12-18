@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="icon" href="data:," />
+    <title>投标文件体检 · 标讯雷达</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f3f6f6;
+        color: #192f3e;
+        font:
+          14px/1.6 system-ui,
+          sans-serif;
+      }
+      header,
+      .row,
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      header {
+        background: #102e40;
+        color: white;
+        padding: 15px 4%;
+        gap: 20px;
+      }
+      header a {
+        color: #a2e4d4;
+        text-decoration: none;
+      }
+      header strong {
+        font-size: 19px;
+        letter-spacing: 1px;
+      }
+      header label {
+        margin-left: auto;
+        color: #ccdedf;
+      }
+      header input {
+        width: 100px;
+        margin-left: 8px;
+        color: white;
+        background: #204455;
+        border: 1px solid #55707b;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 260px minmax(0, 1fr);
+        gap: 24px;
+        margin: 24px auto;
+        width: 92%;
+        max-width: 1400px;
+      }
+      section,
+      aside {
+        background: white;
+        border: 1px solid #dbe5e8;
+        border-radius: 12px;
+        padding: 20px;
+        margin-bottom: 16px;
+      }
+      aside {
+        padding: 14px;
+        height: max-content;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0 0 12px;
+      }
+      h1 {
+        font-size: 24px;
+        line-height: 1.4;
+      }
+      h2,
+      summary {
+        font-size: 16px;
+        font-weight: 650;
+      }
+      summary {
+        cursor: pointer;
+      }
+      small,
+      p,
+      label {
+        color: #526979;
+      }
+      label {
+        display: block;
+        font-size: 13px;
+      }
+      input,
+      button,
+      select,
+      textarea {
+        font: inherit;
+        border-radius: 6px;
+        padding: 8px 10px;
+        border: 1px solid #c4d4d9;
+        min-width: 0;
+        max-width: 100%;
+      }
+      input,
+      textarea,
+      select {
+        color: #163541;
+        width: 100%;
+        background: #fcfdfd;
+      }
+      textarea {
+        resize: vertical;
+      }
+      button {
+        cursor: pointer;
+        background: #fff;
+        color: #0a645e;
+        font-weight: 600;
+      }
+      button:hover,
+      button.selected {
+        background: #e5f5f0;
+        border-color: #5db6a5;
+      }
+      button.primary {
+        background: #076e65;
+        color: white;
+        border-color: #076e65;
+      }
+      button.primary:hover {
+        background: #00574d;
+      }
+      button.danger {
+        color: #a33b2a;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: wait;
+      }
+      aside button {
+        display: block;
+        width: 100%;
+        text-align: left;
+        margin: 7px 0;
+        overflow-wrap: anywhere;
+      }
+      aside small {
+        display: block;
+        font-weight: 400;
+      }
+      aside hr {
+        border: none;
+        border-top: 1px solid #dee7ea;
+        margin: 18px 0;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+        gap: 12px;
+        margin: 12px 0;
+      }
+      .row > * {
+        flex: 1;
+      }
+      .row button,
+      .bar button {
+        flex: none;
+      }
+      .bar {
+        justify-content: space-between;
+        margin: 10px 0;
+      }
+      .tag {
+        color: #06635c;
+        background: #e1f5ed;
+        border-radius: 5px;
+        padding: 4px 10px;
+        font-weight: 650;
+      }
+      .notice {
+        background: #fff4db;
+        color: #744f10;
+        padding: 10px 14px;
+        border-left: 3px solid #d4a032;
+        margin: 12px 0;
+      }
+      article {
+        border-top: 1px solid #e4ebed;
+        padding: 12px 0;
+        overflow-wrap: anywhere;
+      }
+      article p {
+        margin: 6px 0;
+      }
+      pre {
+        background: #f1f6f6;
+        max-height: 320px;
+        overflow: auto;
+        padding: 12px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #message {
+        position: fixed;
+        bottom: 24px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 12px 20px;
+        border-radius: 8px;
+        background: #143c4a;
+        color: white;
+        z-index: 1;
+      }
+      #message:empty {
+        display: none;
+      }
+      .red {
+        color: #ae3327;
+      }
+      .price {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr) auto;
+        gap: 5px;
+        margin: 6px 0;
+      }
+      @media (max-width: 760px) {
+        main {
+          display: flex;
+          flex-direction: column;
+          gap: 0;
+        }
+        aside {
+          max-height: 260px;
+          overflow: auto;
+        }
+        section {
+          padding: 14px;
+        }
+        header label {
+          margin: 0;
+        }
+        .price {
+          grid-template-columns: 1fr 1fr;
+        }
+        .row > * {
+          flex-basis: 140px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a href="/">← 标讯雷达</a><strong>投标文件体检</strong
+      ><label>审核人<input id="actor" value="审核人" /></label>
+    </header>
+    <main>
+      <aside id="orders"></aside>
+      <div>
+        <p>内部审核工作台　·　仅提示风险，不承诺中标。自动检查结果均待人工确认。</p>
+        <div id="view"></div>
+      </div>
+    </main>
+    <div id="message" role="status"></div>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        view = $("view")
+      const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";")
+      const fields = (f) => Object.fromEntries(new FormData(f))
+      const tid = new URLSearchParams(location.search).get("id")
+      let index,
+        oid,
+        detail,
+        timeout,
+        busy = false
+      function tell(text) {
+        $("message").textContent = text
+        clearTimeout(timeout)
+        timeout = setTimeout(() => ($("message").textContent = ""), 5000)
+      }
+      async function api(action, data = {}, file = null) {
+        const p = { actor: $("actor").value, ...data }
+        const res = await fetch("/api/audit/" + action + (file ? "?" + new URLSearchParams(p) : ""), {
+          method: "POST",
+          headers: { "Content-Type": file ? "application/octet-stream" : "application/json" },
+          body: file || JSON.stringify(p),
+        })
+        if (!res.ok) throw Error((await res.json()).err)
+        return action === "download" ? res.blob() : res.json()
+      }
+      function save(blob, name) {
+        const a = document.createElement("a")
+        a.href = URL.createObjectURL(blob)
+        a.download = name
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+      }
+      const input = (name, title, value = "", attr = "") =>
+        `<label>${title}<input name="${name}" value="${esc(value)}" ${attr}></label>`
+      const btn = (action, title, value = "", style = "") =>
+        `<button type="button" class="${style}" data-action="${action}" data-value="${esc(value)}">${esc(title)}</button>`
+      const submit = (title) => `<button class="primary">${title}</button>`
+      async function load() {
+        index = await api("index")
+        $("orders").innerHTML = `<h2>体检订单</h2>${btn("new", "＋ 新建预约", "", "primary")}
+  ${
+    index.orders
+      .map(
+        (
+          o,
+        ) => `<button data-action="show" class="${o.order_id === oid ? "selected" : ""}" data-value="${o.order_id}">
+  ${esc(o.title)}<small>${esc(o.customer_id)} · ${esc(o.status)}</small></button>`,
+      )
+      .join("") || "<p>暂无订单</p>"
+  }
+  <hr><details><summary>有效独家锁（${index.locks.length}）</summary>
+  ${index.locks
+    .map(
+      (
+        l,
+      ) => `<article>${esc(l.project_number || l.project_id)}<small>${esc(l.customer_id)} · ${l.service_type}</small>
+  ${btn("release", "人工释放", l.lock_id, "danger")}</article>`,
+    )
+    .join("")}</details>`
+      }
+      async function draft(id, announcement = "") {
+        oid = null
+        const p = id ? await api("prefill", { project_id: id, announcement }) : {}
+        view.innerHTML = `<section><h1>预约体检</h1><p>先核对公告编号和实际投标企业。预约草稿不占用独家锁。</p>
+  <form id="lookup"><div class="row">${input("id", "标讯 ID", id, "required")}${input("announcement", "公告文字（可选，仅本地解析编号）", announcement)}${submit("预填项目信息")}</div></form></section>
+  ${
+    id
+      ? `<section><h2>项目与套餐</h2><form id="draft"><div class="grid">
+  ${input("title", "项目名称", p.title, "required")}${input("project_number", "项目编号（可手填）", p.project_number)}
+  ${input("purchaser", "采购人", p.purchaser)}${input("region", "地区", p.region)}
+  ${input("bid_deadline", "投标截止时间", p.bid_deadline)}${input("url", "公告链接", p.url)}
+  ${input("customer_id", "投标企业全称 / ID", "", "required")}${input("package_id", "采购包号")}
+  ${input("page_count", "投标页数", 0, 'type="number" min="0" required')}
+  <label>套餐<select name="plan">${Object.entries(index.plans)
+    .map(
+      ([fee, [pages, n, days]]) =>
+        `<option value="${fee}" ${fee === "499" ? "selected" : ""}>${fee} 元 · ${pages} 页 · ${n} 次复查 · ${days} 工作日</option>`,
+    )
+    .join("")}</select></label>
+  ${input("delete_after", "约定删除时间（可选）", "", 'type="datetime-local"')}</div>
+  <input type="hidden" name="project_id" value="${esc(id)}">${submit("保存预约草稿")}</form></section>`
+      : ""
+  }`
+      }
+      function step(o) {
+        const s = o.status
+        if (s === "草稿") return btn("check", "检查并锁定项目", "", "primary")
+        if (s === "冲突拒单") return '<p class="notice">项目已锁定，本单已拒绝。</p>'
+        if (s === "待付款")
+          return `<form id="pay" class="row">${input("amount", "实付金额（元）", o.plan, "required")}${input("method", "线下收款方式", "", "required")}${input("paid_at", "收款时间（默认现在）", "", 'type="datetime-local"')}${submit("登记收款")}</form>`
+        if (s === "已完成") return btn("purge", "按约删除资料", "", "danger")
+        const next = index.flow[index.flow.indexOf(s) + 1]
+        return next
+          ? btn("advance", s === "待资料" ? "确认收齐资料，开始计时" : "进入" + next, next, "primary")
+          : ""
+      }
+      function files(o, list, reviews) {
+        const rect = ["待客户整改", "复查中"].includes(o.status)
+        return `<section><h2>订单资料</h2>
+  ${
+    ["待资料", "待初审", "AI处理中", "人工审核中", "双人复核中", "待客户整改", "复查中"].includes(o.status)
+      ? `<form id="upload" class="row"><select name="category">${(rect ? ["整改版"] : ["招标文件", "投标文件", ...(["人工审核中", "双人复核中"].includes(o.status) ? ["报告"] : [])]).map((c) => "<option>" + c + "</option>").join("")}</select>
+  <input type="file" name="file" required>${submit("上传新版本")}</form>
+  <p>每份限 32 MiB。更换原始文件会重置条款和问题确认，更换投标文件还会清除报价结果，请重新检查。</p>`
+      : ""
+  }
+  ${
+    list
+      .map(
+        (f) => `<article class="bar"><div>${f.category} · V${f.version}　${esc(f.filename)}
+  <br><small title="${f.sha256}">#${f.file_id}　${esc(f.uploaded_at)}　SHA256 ${f.sha256.slice(0, 12)}…</small></div>
+  ${f.deleted_at ? "已删除" : btn("download", "下载", f.file_id)}
+  ${o.status === "复查中" && f.category === "整改版" && !reviews.some((r) => r.file_id === f.file_id) ? btn("review", "登记复查结论", f.file_id) : ""}</article>`,
+      )
+      .join("") || "<p>暂无文件</p>"
+  }
+  ${reviews.map((r) => `<article>第 ${r.round} 次 · 文件 #${r.file_id}　${esc(r.conclusion)}</article>`).join("")}</section>`
+      }
+      function priceRow(r = {}) {
+        return `<div class="price">${input("cell", "位置", r.cell)}${input("quantity", "数量", r.quantity)}${input("unit_price", "单价", r.unit_price)}${input("amount", "填报合价", r.amount)}${btn("drop", "移除")}</div>`
+      }
+      function aids(snap) {
+        const price = snap.price_checks
+        return `<section><div class="bar"><h2>采购要求</h2>${btn("extract", "从招标文件提取")}${btn("json", "下载要求清单 JSON")}</div>
+  <p>同名文件以最新版本为准。请逐项对照原文，核实更正、替代条件和证据。★ 强制项须复核。</p>
+  ${snap.requirements
+    .map(
+      (
+        r,
+      ) => `<article><small>${esc(r.id)} · 文件 #${r.source.file_id} ${r.source.pdf_page ? "第 " + r.source.pdf_page + " 页" : ""} · ${esc(r.review)}</small>
+  <p>${r.mandatory ? "★ " : ""}${esc(r.source.quote)} ${r.superseded ? "（更正前）" : ""}</p>
+  ${r.comparison?.note ? esc(r.comparison.note) + " · 待人工确认" : ""}
+  <div class="row">${btn("requirement", "确认有效条款", r.id)}${btn("supersede", "标记已被替代", r.id)}
+  ${r.alternative_allowed ? btn("commitment", "核实承诺函覆盖", r.id) : ""}
+  ${["mm", "毫米"].includes(r.unit?.toLowerCase()) ? btn("mm", "比对厚度", r.id) : ""}${btn("blur", "证据不清", r.id)}</div></article>`,
+    )
+    .join("")}</section>
+  <section><h2>报价复算</h2><p>按原始乘积合计，差额为填报减复算。重算会替换上次自动报价问题。</p>
+  ${detail.files
+    .filter((f) => f.category === "投标文件" && f.filename.toLowerCase().endsWith(".xlsx"))
+    .map((f) => btn("price_sheet", "按工具包格式复算 " + f.filename + " V" + f.version, f.file_id))
+    .join("")}
+  <form id="price"><div id="lines">${(price.calculation_trace || [{}]).map(priceRow).join("")}</div>
+  ${btn("line", "＋ 添加明细")}<div class="grid">${input("declared_total", "填报总价（元）", price.declared_total)}
+  ${input("upper", "人民币大写", price.upper)}${input("ceiling", "最高限价（元）", price.ceiling)}</div>${submit("复算并登记差异")}</form>
+  ${price.engine ? `<p class="notice">复算合计 ${esc(price.recalculated_total ?? "未知")}　差额 ${esc(price.difference ?? "未知")}　待人工确认</p>` : ""}</section>`
+      }
+      function findingForm(f = {}) {
+        return `<form id="finding"><div class="grid"><label>规则<select name="rule_id">${index.rules
+          .map(
+            ([id, group, title, basis, level]) =>
+              `<option value="${id}" ${id === f.rule_id ? "selected" : ""}>${id} · ${esc(group)} · ${esc(title)}（默认${level}）</option>`,
+          )
+          .join("")}</select></label>
+  <label>风险等级<select name="risk_level">${[..."红橙黄灰"].map((k) => `<option ${k === (f.risk_level || index.rules[0][4]) ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+  ${input("source_reference", "采购依据", f.source_reference)}${input("bid_reference", "投标位置", f.bid_reference)}
+  ${input("issue", "差异及影响", f.issue, "required")}${input("recommendation", "整改建议", f.recommendation)}
+  ${input("requirement_id", "条款 ID", f.requirement_id)}${input("rectification_status", "整改状态", f.rectification_status || "待确认")}
+  <label>强制项<select name="mandatory"><option value="">否</option><option value="1" ${f.mandatory ? "selected" : ""}>是</option></select></label></div>
+  ${f.finding_id ? '<input type="hidden" name="finding_id" value="' + f.finding_id + '">' : ""}
+  ${submit(f.finding_id ? "保存更改" : "新增问题")}</form>`
+      }
+      async function show(id) {
+        oid = id
+        await load()
+        detail = await api("detail", { order_id: id })
+        const { order: o, files: list, reviews, findings, snapshot: snap } = detail
+        const editing = ["人工审核中", "双人复核中", "AI处理中"].includes(o.status)
+        view.innerHTML = `<section><div class="bar"><span class="tag">${esc(o.status)}</span><small>订单 ${id.slice(0, 8)}</small></div>
+  <h1>${esc(o.title)}</h1><p>${esc(o.project_number || "无编号")}　${esc(o.purchaser)}　采购包 ${esc(o.package_id || "—")}</p>
+  <div class="grid"><div>委托方　${esc(o.customer_id)}</div><div>套餐　${o.plan} 元 · ${o.page_count} 页</div>
+  <div>复查　${o.review_used} / ${o.review_quota} 次</div><div>投标截止　${esc(o.bid_deadline)}</div>
+  <div>交付期限　${esc(o.delivery_deadline || "尚未开始")}</div><div>线下收款　${esc(o.fee || "—")} ${esc(o.payment_method)}</div></div>
+  ${step(o)}</section>${files(o, list, reviews)}${editing ? aids(snap) : ""}
+  <section><div class="bar"><h2>风险记录 · ${findings.length}</h2><span>红 ${snap.summary.red}　橙 ${snap.summary.orange}　黄 ${snap.summary.yellow}　灰 ${snap.summary.gray}</span></div>
+  ${findings
+    .map(
+      (
+        f,
+      ) => `<article><b class="${f.risk_level === "红" ? "red" : ""}">${f.risk_level} · ${f.rule_id}　${esc(f.issue)}</b>
+  <p>${esc(f.source_reference)}　${esc(f.bid_reference)}　${esc(f.recommendation)}</p>
+  <div class="row"><small>${f.human_confirmed ? "已确认 · " + esc(f.confirmed_by) : "待人工确认"}</small>
+  ${editing ? btn("edit", "修改", f.finding_id) + btn("delete_finding", "删除", f.finding_id) + (!f.human_confirmed && o.status !== "AI处理中" ? btn("confirm", "人工确认", f.finding_id) : "") : ""}</div></article>`,
+    )
+    .join("")}
+  <div id="editor">${editing ? findingForm() : ""}</div></section>
+  ${
+    editing || ["已交付", "待客户整改", "复查中", "已完成"].includes(o.status)
+      ? `<section><h2>报告与交付</h2>
+  <p>正式版须人工复核红色问题与强制项。检查表含内部台账，仅供内部使用。</p>
+  <div class="row">${btn("export", "内部检查表", "xlsx")}${btn("export", "报告草稿", "draft")}
+  ${["双人复核中", "复查中", "已完成"].includes(o.status) ? btn("export", "生成正式版", "formal", "primary") : ""}</div></section>`
+      : ""
+  }`
+      }
+      async function run(fn) {
+        if (busy) return
+        busy = true
+        try {
+          await fn()
+        } catch (e) {
+          tell(e.message)
+        } finally {
+          busy = false
+        }
+      }
+      document.addEventListener("change", (e) => {
+        if (e.target.name === "rule_id") {
+          const rule = index.rules.find((r) => r[0] === e.target.value)
+          e.target.form.elements.risk_level.value = rule[4]
+        }
+      })
+      document.addEventListener("submit", (e) => {
+        e.preventDefault()
+        run(async () => {
+          const f = e.target,
+            data = fields(f)
+          if (f.getAttribute("id") === "lookup") return draft(data.id, data.announcement)
+          if (f.id === "draft") {
+            const order = await api("draft", data)
+            return show(order.order_id)
+          }
+          if (f.id === "upload") {
+            await api(
+              "upload",
+              { order_id: oid, category: data.category, filename: data.file.name },
+              data.file,
+            )
+          } else {
+            if (f.id === "price") {
+              data.rows = Array.from($("lines").children, (r) =>
+                Object.fromEntries(Array.from(r.querySelectorAll("input"), (i) => [i.name, i.value])),
+              )
+              for (const k of ["cell", "quantity", "unit_price", "amount"]) delete data[k]
+            }
+            if (f.id === "finding") data.mandatory = !!data.mandatory
+            await api(f.id, { order_id: oid, ...data })
+          }
+          await show(oid)
+          tell("已保存")
+        })
+      })
+      document.addEventListener("click", (e) =>
+        run(async () => {
+          const b = e.target.closest("[data-action]")
+          if (!b) return
+          let { action: a, value: v } = b.dataset
+          const data = { order_id: oid }
+          if (a === "show") return show(v)
+          if (a === "new") return draft(tid)
+          if (a === "line") return $("lines").insertAdjacentHTML("beforeend", priceRow())
+          if (a === "drop") return b.parentNode.remove()
+          if (a === "release") {
+            const reason = prompt("释放后原订单将无法继续服务。请填写释放原因")
+            if (reason) {
+              await api(a, { lock_id: v, reason })
+              await load()
+              tell("已释放")
+            }
+            return
+          }
+          if (a === "edit") {
+            $("editor").innerHTML = findingForm(detail.findings.find((f) => f.finding_id == v))
+            return $("editor").scrollIntoView()
+          }
+          if (a === "json") return save(new Blob([JSON.stringify(detail.snapshot, null, 2)]), "要求清单.json")
+          if (a === "download")
+            return save(
+              await api(a, { ...data, file_id: v }),
+              detail.files.find((f) => f.file_id == v).filename,
+            )
+          if (a === "advance") {
+            data.status = v
+            if (v === "已完成" && detail.order.review_used < detail.order.review_quota) {
+              data.waiver = prompt("请记录放弃剩余复查的原因")
+              if (!data.waiver) return
+            }
+            if (v === "已交付" && !confirm("已核实收件人，并在线下交付本次正式报告？")) return
+          }
+          if (a === "review") {
+            data.file_id = v
+            data.conclusion = prompt("填写结论，保存将使用一次复查额度")
+            if (!data.conclusion) return
+          }
+          if (a === "purge" && !confirm("按约永久删除本单全部文件？将保留数据库记录。")) return
+          if (a === "delete_finding" && !confirm("删除此问题？")) return
+          if (["confirm", "delete_finding"].includes(a)) data.finding_id = v
+          if (["requirement", "mm", "supersede", "commitment", "blur"].includes(a)) {
+            Object.assign(data, {
+              requirement_id: v,
+              superseded: a === "supersede",
+              commitment_covers: a === "commitment",
+              legible: a !== "blur",
+            })
+            if (a === "mm") {
+              data.response_mm = prompt("投标响应厚度（mm）")
+              if (!data.response_mm) return
+            }
+            a = "requirement"
+          }
+          if (a === "price_sheet") {
+            data.file_id = v
+            data.upper = prompt("请输入投标函人民币大写，留空将提示人工核实")
+            if (data.upper === null) return
+          }
+          if (a === "export") data.kind = v
+          const result = await api(a, data)
+          if (a === "export")
+            save(await api("download", { order_id: oid, file_id: result.file_id }), result.filename)
+          await show(oid)
+          tell("已更新")
+        }),
+      )
+      run(async () => {
+        await load()
+        if (!tid && index.orders.length) await show(index.orders[0].order_id)
+        else await draft(tid)
+      })
+    </script>
+  </body>
+</html>

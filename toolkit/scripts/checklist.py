@@ -5,7 +5,10 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter as col
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from plan import OUT, PLANS, rules
+if __package__:
+    from .plan import OUT, PLANS, rules
+else:
+    from plan import OUT, PLANS, rules
 
 NAVY, TEAL, INK = "173553", "086963", "193951"
 RISK = {"红": ("FFD8D9", "9B192B"), "橙": ("FFE1C0", "984000"),
@@ -232,7 +235,7 @@ def register(w):
     highlight(s, "F5:F14", 'F5="冲突拒单"')
 
 
-def build():
+def workbook():
     w = Workbook()
     w.remove(w.active)
     w.calculation.calcMode = "auto"
@@ -241,4 +244,8 @@ def build():
     price(w)
     followup(w)
     register(w)
-    w.save(OUT / "投标体检检查表.xlsx")
+    return w
+
+
+def build():
+    workbook().save(OUT / "投标体检检查表.xlsx")
